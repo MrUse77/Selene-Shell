@@ -22,6 +22,10 @@ validate_prefix() {
     esac
 
     prefix="$(realpath -m -- "$prefix")"
+    # El HOME también se normaliza: si es un symlink (o tiene `..`), comparar el
+    # prefijo canónico contra la forma cruda del HOME deja pasar
+    # SELENE_PREFIX=$HOME y el instalador mueve el HOME entero a un backup.
+    home="$(realpath -m -- "$home")"
 
     if [ "$prefix" = "/" ]; then
         printf 'error: SELENE_PREFIX no puede ser /: se borraría el sistema\n' >&2

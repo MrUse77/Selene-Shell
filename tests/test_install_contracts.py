@@ -171,6 +171,25 @@ class InstallerContracts(unittest.TestCase):
                     self.assertTrue(sentinel.exists(), f"{script.name} borró datos del HOME con {prefix!r}")
                     self.assertTrue(self.home.exists(), f"{script.name} borró el HOME con {prefix!r}")
 
+    def test_symlinked_home_is_not_treated_as_the_prefix(self) -> None:
+        """Si el HOME es un symlink, comparar contra la forma cruda deja pasar
+        SELENE_PREFIX=$HOME: el prefijo canónico y el HOME canónico coinciden."""
+        real_home = self.home / "real-home"
+        real_home.mkdir()
+        (real_home / "tesis.txt").write_text("no tocar\n", encoding="utf-8")
+        linked_home = self.home / "link-home"
+        linked_home.symlink_to(real_home)
+
+        for script in (INSTALL, UNINSTALL):
+            with self.subTest(script=script.name):
+                result = self.run_script(
+                    script,
+                    env={"HOME": str(linked_home), "SELENE_PREFIX": str(linked_home)},
+                )
+                self.assertNotEqual(result.returncode, 0, "el HOME enlazado no puede ser el prefijo")
+                self.assertTrue((real_home / "tesis.txt").exists(), "se movió o borró el HOME")
+                self.assertTrue(real_home.exists())
+
     def test_old_quickshell_is_rejected_before_touching_anything(self) -> None:
         self.stub_version("0.2.0")
         result = self.run_script(INSTALL)
