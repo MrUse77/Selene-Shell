@@ -27,7 +27,7 @@ COMMANDS_SUITE_QML = PROJECT_ROOT / "tests" / "commands" / "tst_commands_logic.q
 # env name, shell.json key, default — the full resolution chain per command.
 CHAINS = {
     "audio": ("SHELL_AUDIO_COMMAND", "audioCommand", "pavucontrol"),
-    "updates": ("SHELL_UPDATES_COMMAND", "updatesCommand", "paru --noconfirm"),
+    "updates": ("SHELL_UPDATES_COMMAND", "updatesCommand", "paru -Syu --noconfirm"),
     "copy": ("SHELL_COPY_COMMAND", "copyCommand", "wl-copy"),
     "find": ("SHELL_FIND_COMMAND", "findCommand", "find"),
     "lock": ("SHELL_LOCK_COMMAND", "lockCommand", "hyprlock"),
@@ -59,6 +59,17 @@ class ToolCommandContracts(unittest.TestCase):
                 source,
                 f"{name} must declare env -> setting -> default",
             )
+
+    def test_updates_default_runs_system_upgrade_without_confirmation(self) -> None:
+        default = CHAINS["updates"][2]
+        args = default.split()
+        self.assertIn("-Syu", args, "paru needs an explicit update operation")
+        self.assertIn("--noconfirm", args)
+        self.assertNotIn("ghostty", args)
+        self.assertIn(
+            f'_resolve("SHELL_UPDATES_COMMAND", "updatesCommand", "{default}")',
+            self.read(COMMANDS_QML),
+        )
 
     def test_resolve_delegates_env_before_settings_before_default(self) -> None:
         source = self.read(COMMANDS_QML)
