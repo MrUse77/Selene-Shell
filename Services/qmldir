@@ -12,3 +12,4 @@ singleton Media Media.qml
 singleton Updates Updates.qml
 singleton ShellState ShellState.qml
 singleton OverlayCoordinator OverlayCoordinator.qml
+singleton UpdateCheck UpdateCheck.qml
