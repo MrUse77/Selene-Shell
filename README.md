@@ -4,6 +4,69 @@ Shell de escritorio para Quickshell/QML sobre Hyprland. Selene usa la paleta
 MoonArch activa y una identidad visual propia basada en cápsulas, tarjetas,
 glow tenue, fase lunar y las curvas de animación del compositor.
 
+## Instalación
+
+Requisitos:
+
+- **Quickshell 0.3.2 o superior** (`quickshell` o `quickshell-git`). La shell se
+  apoya en APIs que cambian entre versiones, así que el instalador rechaza
+  versiones anteriores en vez de fallar raro después.
+- **Hyprland** con su IPC disponible.
+- Servicios que la shell consume: PipeWire + WirePlumber (audio), UPower
+  (batería), `bluetoothctl` (bluetooth), `hyprctl` (workspaces y foco).
+
+### Instalador
+
+```bash
+./install.sh
+```
+
+Instala el árbol de runtime como configuración de Quickshell en
+`${XDG_CONFIG_HOME:-~/.config}/quickshell/selene`, que es de donde la lee
+`qs -c selene`.
+
+**Preserva `shell.json`**: una reinstalación reemplaza código, nunca tus
+preferencias. El árbol anterior queda completo en `selene.bak.<fecha>.<pid>/`
+(con sufijo `-1`, `-2`… si el mismo proceso instaló dos veces en el mismo
+segundo).
+
+El destino se puede cambiar con `SELENE_PREFIX=/ruta/absoluta`; el instalador y
+el desinstalador rechazan rutas relativas, `$HOME`, `/` y cualquier ruta que
+contenga al `$HOME`, y el desinstalador sólo borra directorios que parezcan una
+instalación de Selene.
+
+Después, para arrancarla:
+
+```bash
+qs -c selene
+```
+
+y para que arranque con Hyprland, en `~/.config/hypr/hyprland.conf`:
+
+```
+exec-once = qs -c selene
+```
+
+### Desinstalar
+
+```bash
+./uninstall.sh --dry-run   # muestra qué eliminaría
+./uninstall.sh             # elimina el árbol, conserva los backups
+```
+
+No mata el proceso de la shell ni toca tu config de Hyprland, a propósito.
+
+### Desarrollo
+
+Para probar un checkout sin instalarlo, se corre en el lugar:
+
+```bash
+qs --path .
+```
+
+Esa instancia convive con la instalada: cada una tiene su propia superficie. Si
+corrés las dos a la vez vas a ver dos barras.
+
 ## Inicio e IPC
 
 Hyprland inicia una única instancia con:
