@@ -42,6 +42,12 @@ ShellRoot {
 
     Variants {
         model: Quickshell.screens
+
+        UpdatesConsolePopup {}
+    }
+
+    Variants {
+        model: Quickshell.screens
         Launcher {}
     }
 

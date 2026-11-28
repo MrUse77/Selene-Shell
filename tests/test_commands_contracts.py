@@ -27,7 +27,7 @@ COMMANDS_SUITE_QML = PROJECT_ROOT / "tests" / "commands" / "tst_commands_logic.q
 # env name, shell.json key, default — the full resolution chain per command.
 CHAINS = {
     "audio": ("SHELL_AUDIO_COMMAND", "audioCommand", "pavucontrol"),
-    "updates": ("SHELL_UPDATES_COMMAND", "updatesCommand", "ghostty -e paru"),
+    "updates": ("SHELL_UPDATES_COMMAND", "updatesCommand", "paru --noconfirm"),
     "copy": ("SHELL_COPY_COMMAND", "copyCommand", "wl-copy"),
     "find": ("SHELL_FIND_COMMAND", "findCommand", "find"),
     "lock": ("SHELL_LOCK_COMMAND", "lockCommand", "hyprlock"),
@@ -179,14 +179,8 @@ class ToolCommandContracts(unittest.TestCase):
             )
         # AudioWidget ya no lanza nada: el clic abre el selector de dispositivo
         # (Modules/Bar/AudioPickerPopup.qml), asi que no entra en este contrato.
-        for rel in ("Bar/UpdatesWidget.qml",):
-            source = self.read(MODULES_DIR / rel)
-            self.assertIn("Commands.launchDetached", source)
-            self.assertNotIn(
-                "Process {",
-                source,
-                f"{rel} must not declare its own tracked Process",
-            )
+        # UpdatesWidget abre su consola tracked propia (#37); el servicio se
+        # comprueba en test_updates_console_service_contracts.py.
         power = self.read(POWER_MENU_QML)
         lock_branch = re.search(r"action\.tool === \"lock\"[\s\S]*?\n        \}", power)
         self.assertIsNotNone(lock_branch, "PowerMenu must split the hyprlock branch")
@@ -288,7 +282,6 @@ class ToolCommandContracts(unittest.TestCase):
 
     def test_migrated_modules_route_through_commands(self) -> None:
         expectations = {
-            "Bar/UpdatesWidget.qml": ("Commands.updates", "Commands.launchDetached"),
             "Launcher/Launcher.qml": (
                 "Commands.copy",
                 "Commands.find",
@@ -327,8 +320,8 @@ class ToolCommandContracts(unittest.TestCase):
         # Widgets without inline status notify through the shared launcher.
         # El volumen ya no lanza un comando externo: abre el selector de
         # dispositivo propio (Modules/Bar/AudioPickerPopup.qml).
+        # UpdatesWidget informa parse/start/exit en su consola (#37).
         for rel in (
-            "Bar/UpdatesWidget.qml",
             "Dashboard/Dashboard.qml",
         ):
             self.assertIn(

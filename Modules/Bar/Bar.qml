@@ -122,7 +122,7 @@ PanelWindow {
 
                 Divider {}
 
-                UpdatesWidget {}
+                UpdatesWidget { screen: root.modelData }
                 AudioWidget {}
                 HardwareWidget {}
                 BatteryWidget {}

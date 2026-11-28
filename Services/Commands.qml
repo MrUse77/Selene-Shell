@@ -49,7 +49,7 @@ Item {
     }
 
     readonly property string audio: _resolve("SHELL_AUDIO_COMMAND", "audioCommand", "pavucontrol")
-    readonly property string updates: _resolve("SHELL_UPDATES_COMMAND", "updatesCommand", "ghostty -e paru")
+    readonly property string updates: _resolve("SHELL_UPDATES_COMMAND", "updatesCommand", "paru --noconfirm")
     readonly property string copy: _resolve("SHELL_COPY_COMMAND", "copyCommand", "wl-copy")
     readonly property string find: _resolve("SHELL_FIND_COMMAND", "findCommand", "find")
     readonly property string lock: _resolve("SHELL_LOCK_COMMAND", "lockCommand", "hyprlock")
