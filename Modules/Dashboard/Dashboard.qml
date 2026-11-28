@@ -294,6 +294,66 @@ PanelWindow {
                     }
                 }
 
+                // ---- Selene ----
+                Card {
+                    width: parent.width
+                    height: 52
+
+                    Text {
+                        id: seleneIcon
+                        anchors.left: parent.left
+                        anchors.leftMargin: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "󰒲"
+                        color: Theme.purple
+                        font.family: Theme.font
+                        font.pixelSize: 17
+                    }
+
+                    Column {
+                        anchors.left: seleneIcon.right
+                        anchors.leftMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 1
+
+                        Text {
+                            text: "Selene " + (UpdateCheck.version !== "" ? UpdateCheck.version : "sin VERSION")
+                            color: Theme.text
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                        }
+
+                        // Sólo cuando hay red y hay una release más nueva: sin
+                        // datos no se anuncia nada.
+                        Text {
+                            visible: UpdateCheck.available
+                            text: UpdateCheck.latest + " disponible"
+                            color: Theme.warning
+                            font.family: Theme.fontMono
+                            font.pixelSize: 10
+                        }
+                    }
+
+                    Text {
+                        anchors.right: parent.right
+                        anchors.rightMargin: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: UpdateCheck.available
+                        text: "descargar"
+                        color: Theme.accent
+                        font.family: Theme.font
+                        font.pixelSize: 11
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (UpdateCheck.url !== "") Qt.openUrlExternally(UpdateCheck.url);
+                            }
+                        }
+                    }
+                }
+
                 // ---- Recursos ----
                 Card {
                     width: parent.width

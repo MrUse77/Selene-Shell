@@ -17,7 +17,7 @@ MIN_QUICKSHELL="0.3.2"
 
 # Lo único que la shell necesita en runtime. Tests, diseño y documentación
 # quedan afuera a propósito: no se instalan en el equipo del usuario.
-RUNTIME_PATHS=(shell.qml Components Modules Services shell.json)
+RUNTIME_PATHS=(shell.qml Components Modules Services shell.json VERSION)
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 info() { printf '  %s\n' "$*"; }

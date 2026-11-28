@@ -1,0 +1,36 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Publicar release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # El tag es el contrato: si VERSION y el tag no coinciden, el release no
+      # sale. Evita publicar v0.2.0 con el árbol todavía en 0.1.0.
+      - name: Verificar que el tag coincide con VERSION
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          tag="${GITHUB_REF_NAME#v}"
+          if [ -z "$version" ]; then
+            echo "VERSION está vacío" >&2
+            exit 1
+          fi
+          if [ "$version" != "$tag" ]; then
+            echo "VERSION ($version) no coincide con el tag ($GITHUB_REF_NAME)" >&2
+            exit 1
+          fi
+          echo "tag y VERSION coinciden en $version"
+
+      - name: Crear el release
+        run: gh release create "$GITHUB_REF_NAME" --generate-notes --title "Selene $GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
