@@ -1,0 +1,86 @@
+name: Bug
+description: Algo no funciona como debería en la shell
+title: "[bug] "
+labels: ["type:bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Contá qué esperabas y qué pasó. Si podés, incluí el commit
+        (`git rev-parse --short HEAD`) y la versión de `quickshell`.
+
+  - type: dropdown
+    id: ambito
+    attributes:
+      label: Ámbito
+      description: Dónde vive lo que falla.
+      options:
+        - shell (QML de la shell)
+        - instalación (install.sh / uninstall.sh)
+        - CI y tooling (.github/workflows)
+        - documentación (README, CONTRIBUTING, ROADMAP)
+        - otro
+    validations:
+      required: true
+
+  - type: dropdown
+    id: componente
+    attributes:
+      label: Componente
+      description: El directorio o archivo real donde vive el problema.
+      options:
+        - "Bar — `Modules/Bar/`"
+        - "Dashboard — `Modules/Dashboard/`"
+        - "Launcher — `Modules/Launcher/`"
+        - "Notificaciones — `Modules/Notifications/`"
+        - "OSD — `Modules/Osd/`"
+        - "Power menu — `Modules/PowerMenu/`"
+        - "Componentes compartidos — `Components/`"
+        - "Tema — `Services/Theme.qml`"
+        - "Configuración — `Services/Settings.qml`"
+        - "Animaciones — `Services/Anim.qml`"
+        - "Actualizaciones — `Services/UpdateCheck.qml`"
+        - "Audio y media — `Services/Audio.qml`"
+        - "Batería y hardware — `Services/Battery.qml`"
+        - "Instalación — `install.sh`"
+        - "IPC — `shell.qml`"
+        - Otro
+    validations:
+      required: true
+
+  - type: textarea
+    id: descripcion
+    attributes:
+      label: Descripción
+      description: Qué falla, en una o dos frases.
+    validations:
+      required: true
+
+  - type: textarea
+    id: pasos
+    attributes:
+      label: Pasos para reproducir
+      description: Los pasos mínimos que llevan al fallo, numerados.
+      placeholder: |
+        1. Abrir el launcher con Super+Space
+        2. Escribir "fire"
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: esperado
+    attributes:
+      label: Comportamiento esperado
+      description: Qué debería haber pasado.
+    validations:
+      required: false
+
+  - type: input
+    id: entorno
+    attributes:
+      label: Entorno
+      description: Commit, versión de quickshell y distro. Opcional.
+      placeholder: "a3b9a0f · quickshell 0.2.1 · Arch"
+    validations:
+      required: false

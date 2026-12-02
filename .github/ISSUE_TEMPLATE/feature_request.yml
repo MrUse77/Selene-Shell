@@ -1,0 +1,73 @@
+name: Feature
+description: Una funcionalidad o un cambio de comportamiento que hoy no existe
+title: "[feature] "
+labels: ["type:feature"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describí el problema antes que la solución: qué no se puede hacer hoy y
+        por qué importa. Una feature sin ese contexto es difícil de aprobar.
+
+  - type: dropdown
+    id: ambito
+    attributes:
+      label: Ámbito
+      description: Dónde aterrizaría el cambio.
+      options:
+        - shell (QML de la shell)
+        - instalación (install.sh / uninstall.sh)
+        - CI y tooling (.github/workflows)
+        - documentación (README, CONTRIBUTING, ROADMAP)
+        - otro
+    validations:
+      required: true
+
+  - type: dropdown
+    id: componente
+    attributes:
+      label: Componente
+      description: El directorio o archivo real donde viviría el cambio.
+      options:
+        - "Bar — `Modules/Bar/`"
+        - "Dashboard — `Modules/Dashboard/`"
+        - "Launcher — `Modules/Launcher/`"
+        - "Notificaciones — `Modules/Notifications/`"
+        - "OSD — `Modules/Osd/`"
+        - "Power menu — `Modules/PowerMenu/`"
+        - "Componentes compartidos — `Components/`"
+        - "Tema — `Services/Theme.qml`"
+        - "Configuración — `Services/Settings.qml`"
+        - "Animaciones — `Services/Anim.qml`"
+        - "Actualizaciones — `Services/UpdateCheck.qml`"
+        - "Audio y media — `Services/Audio.qml`"
+        - "Batería y hardware — `Services/Battery.qml`"
+        - "Instalación — `install.sh`"
+        - "IPC — `shell.qml`"
+        - Otro
+    validations:
+      required: true
+
+  - type: textarea
+    id: descripcion
+    attributes:
+      label: Descripción
+      description: Qué falta, quién lo necesita y qué se puede hacer hoy en su lugar.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternativas
+    attributes:
+      label: Alternativas consideradas
+      description: Qué otras formas de resolverlo evaluaste y por qué no alcanzan.
+    validations:
+      required: false
+
+  - type: textarea
+    id: contexto
+    attributes:
+      label: Contexto adicional
+      description: Capturas, referencias, issues relacionados.
+    validations:
+      required: false

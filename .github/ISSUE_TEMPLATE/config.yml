@@ -1,0 +1,4 @@
+# Los dos formularios cubren bug y feature, y ambos tienen "Otro" en cada
+# dropdown, así que una issue en blanco sólo agrega ruido: sin plantilla, el
+# formato queda a criterio de quien la abre y hay que reconstruirlo al triagear.
+blank_issues_enabled: false
