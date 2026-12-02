@@ -20,22 +20,10 @@ Item {
     readonly property string statusText: UpdatesConsoleLogic.statusText(_state)
     readonly property bool running: status === "running"
 
-    // El comando eleva si delega en el helper de polkit o en sudo. Se resuelve
-    // del comando efectivo, así que un override por entorno o shell.json también
-    // queda cubierto.
-    readonly property bool elevated: {
-        const command = Commands.updates;
-        return command.indexOf("pkexec") !== -1 || command.indexOf("sudo") !== -1;
-    }
-
-    // Cancelar frena el proceso trackeado, y Quickshell sólo mata el hijo
-    // directo: medido con un probe (odd/tasks/console-elevation.md, L2), el nieto
-    // sobrevive. Con `paru --sudo pkexec` eso deja la transacción de root viva,
-    // así que el resultado no se puede reportar como terminado a secas (#46).
-    // Sólo hay texto cuando hay algo que advertir, y nombra cómo verificarlo.
-    readonly property string cancellationCaveat: (status === "cancelled" && elevated)
-        ? "A privileged step may still be running. Check with: pgrep -a pacman"
-        : ""
+    // El aviso de cancelación vive en la lógica pura, donde la suite QML puede
+    // fijar la condición de verdad. Ver `cancellationCaveat` en
+    // UpdatesConsoleLogic.js y odd/tasks/console-elevation.md (#46).
+    readonly property string cancellationCaveat: UpdatesConsoleLogic.cancellationCaveat(_state)
 
     function start() {
         if (running) return;
@@ -76,7 +64,11 @@ Item {
 
     // Mientras corre, el log sobrevive al cierre hasta el resultado; una vez
     // terminado, o si ya estaba terminado, la próxima apertura empieza vacía.
+    // Un cancel no está "terminado": cerrar no puede borrar el aviso de que el
+    // proceso puede seguir vivo, o el usuario lo pierde con el primer Esc y
+    // reabre en "Ready to update". Se va recién cuando arranca una corrida nueva.
     function close() {
+        if (cancellationCaveat !== "") return;
         _state = UpdatesConsoleLogic.close(_state);
     }
 
