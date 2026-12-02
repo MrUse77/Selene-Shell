@@ -12,8 +12,8 @@ QtObject {
     readonly property var easeOutQuint: [0.23, 1, 0.32, 1, 1, 1]
     // overshot (0.13,0.99)(0.29,1.05) — windowsIn popin: launcher
     readonly property var overshot: [0.13, 0.99, 0.29, 1.05, 1, 1]
-    // gentle (0.25,0.1)(0.25,1) — workspaces
-    readonly property var gentle: [0.25, 0.1, 0.25, 1, 1, 1]
+    // ease (0.25,0.1)(0.25,1) — workspaces
+    readonly property var ease: [0.25, 0.1, 0.25, 1, 1, 1]
 
     readonly property int fast: 167    // layersIn(6), border(6)
     readonly property int normal: 222  // windows(4.5), workspaces(4.5)
