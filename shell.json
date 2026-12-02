@@ -15,5 +15,6 @@
     "hyprctlCommand": null,
     "systemctlCommand": null,
     "bluetoothCommand": null,
-    "notifyCommand": null
+    "notifyCommand": null,
+    "updateCheck": null
 }
