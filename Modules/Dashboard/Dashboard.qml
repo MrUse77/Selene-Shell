@@ -324,10 +324,13 @@ PanelWindow {
                         }
 
                         // Sólo cuando hay red y hay una release más nueva: sin
-                        // datos no se anuncia nada.
+                        // datos no se anuncia nada. Si la URL del release no es
+                        // del repo, el aviso lo dice en vez de ofrecer un link
+                        // que no se va a abrir (#44).
                         Text {
                             visible: UpdateCheck.available
                             text: UpdateCheck.latest + " disponible"
+                                  + (UpdateCheck.url === "" ? " (link no verificado)" : "")
                             color: Theme.warning
                             font.family: Theme.fontMono
                             font.pixelSize: 10
@@ -338,7 +341,7 @@ PanelWindow {
                         anchors.right: parent.right
                         anchors.rightMargin: 14
                         anchors.verticalCenter: parent.verticalCenter
-                        visible: UpdateCheck.available
+                        visible: UpdateCheck.available && UpdateCheck.url !== ""
                         text: "descargar"
                         color: Theme.accent
                         font.family: Theme.font

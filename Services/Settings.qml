@@ -21,6 +21,11 @@ Item {
     // `data` (la lista de hijos) y el FileView intentaría asignarse ahí.
     property var values: null
 
+    // True recién cuando el archivo se leyó (o se comprobó que no está). Sin
+    // esto, un consumidor no puede distinguir "todavía no sé" de "no hay
+    // claves", y un default se aplica antes de tiempo.
+    property bool loaded: false
+
     readonly property string path: `${Quickshell.shellDir}/shell.json`
 
     // Clave string no vacía; si no, el fallback.
@@ -29,6 +34,12 @@ Item {
         return (typeof value === "string" && value !== "")
             ? value
             : (fallback ?? "");
+    }
+
+    // Clave booleana; si falta o no es un booleano, el fallback.
+    function bool(key, fallback) {
+        const value = values?.[key];
+        return (typeof value === "boolean") ? value : fallback;
     }
 
     // Clave numérica finita; si no, el fallback.
@@ -44,6 +55,7 @@ Item {
     }
 
     function _load(txt) {
+        loaded = true;
         if (!txt) {
             values = null;
             return;

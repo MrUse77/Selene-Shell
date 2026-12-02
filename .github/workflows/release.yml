@@ -31,6 +31,15 @@ jobs:
           echo "tag y VERSION coinciden en $version"
 
       - name: Crear el release
-        run: gh release create "$GITHUB_REF_NAME" --generate-notes --title "Selene $GITHUB_REF_NAME"
+        # Un tag con sufijo (`v0.2.0-rc1`) se publica como prerelease, nunca como
+        # estable: si no, los clientes en una versión estable lo reciben como
+        # actualización y se bajan algo que no es estable.
+        run: |
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            echo "tag con sufijo: se publica como prerelease" >&2
+            gh release create "$GITHUB_REF_NAME" --generate-notes --prerelease --title "Selene $GITHUB_REF_NAME"
+          else
+            gh release create "$GITHUB_REF_NAME" --generate-notes --title "Selene $GITHUB_REF_NAME"
+          fi
         env:
           GH_TOKEN: ${{ github.token }}

@@ -136,9 +136,28 @@ Los pasos privilegiados usan `pkexec`: el agente de polkit del sistema pide la
 contraseña y Selene no la lee ni la almacena. Hace falta un agente de polkit
 activo en la sesión.
 
-El historial se limpia al cerrar; si el proceso sigue corriendo, se conserva
-sólo hasta que termina. La consola no es una terminal interactiva y no escribe
-en stdin.
+El historial se limpia al cerrar la consola cuando la corrida ya terminó. Si el
+proceso sigue corriendo, la salida se conserva y reabrir la consola la muestra;
+y el resultado que llega con la consola cerrada también se conserva, porque un
+resultado que todavía no viste no se descarta. La consola no es una terminal
+interactiva y no escribe en stdin.
+
+Cancelar no termina la transacción privilegiada: el proceso que Selene rastrea
+muere, pero los pasos que corren como root pueden sobrevivir. Cuando eso puede
+pasar, la consola lo dice y nombra con qué verificarlo.
+
+### Aviso de versión
+
+Al arrancar, y después una vez por día cuando hay respuesta, Selene consulta la
+última release en `api.github.com` y muestra el aviso en el dashboard. Si el
+chequeo falla no se anuncia nada y se reintenta cada 30 minutos: un corte de red
+no deja el aviso viejo en pantalla ni espera 24 h para recuperarse.
+
+Ese chequeo hace una request a un tercero y se puede **apagar** con la clave
+`updateCheck` de `shell.json` (`false`) o con `SHELL_UPDATE_CHECK=0`. Sin la
+clave, el default es `true`. Un tag con sufijo (`v0.2.0-rc1`) se publica como
+prerelease y nunca se ofrece como actualización, y el link de descarga sólo se
+abre si es una URL de este repositorio.
 
 ## Theming MoonArch
 
