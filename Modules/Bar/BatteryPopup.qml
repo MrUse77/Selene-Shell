@@ -203,7 +203,9 @@ PanelWindow {
 
                 Text {
                     width: parent.width
-                    visible: root.projection !== null && root.projection.reason === ""
+                    // El valor real se muestra siempre que se haya leído (S3):
+                    // sin cargador se ve el tope aunque no se pueda cambiar.
+                    visible: root.projection !== null && root.projection.sub !== ""
                     text: root.projection ? root.projection.sub : ""
                     color: Theme.textDim
                     font.family: Theme.font

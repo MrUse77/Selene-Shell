@@ -317,7 +317,14 @@ TestCase {
         verify(script.indexOf("tlp start") !== -1);      // aplica con TLP
         verify(script.indexOf("mv \"$bak\" \"$conf\"") !== -1); // rollback
         verify(script.indexOf("rm -f \"$conf\"") !== -1); // rollback sin backup
-        verify(script.indexOf('printf \'%s=%s\\n\' "$1" "$2" > "$conf"') !== -1); // clave=valor
+        // Escritura atómica: el destino del printf es el temporal y el conf se
+        // reemplaza con mv. Escribir directo al conf lo truncaba antes de saber
+        // si el contenido entraba, así que un fallo dejaba el drop-in a medias.
+        verify(script.indexOf('printf \'%s=%s\\n\' "$1" "$2" > "$tmp"') !== -1);
+        verify(script.indexOf("mv -f \"$tmp\" \"$conf\"") !== -1);
+        verify(script.indexOf(' > "$conf"') === -1);
+        // Un respaldo fallido no deja un .bak vacío mintiendo sobre el estado.
+        verify(script.indexOf('rm -f "$bak"; exit 4') !== -1);
         // La escritura solo toca el conf declarado, nunca sysfs:
         verify(script.indexOf("charge_control") === -1);
         verify(script.indexOf("conservation") === -1);

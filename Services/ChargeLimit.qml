@@ -151,8 +151,11 @@ Item {
         root.tlpKey = ChargeLimitLogic.tlpKeyFor(parsed.bat, parsed.path);
         root.value = parsed.value === null ? -1 : parsed.value;
         root.readFailed = parsed.readFailed;
-        if (!root.writing) return;
-        if (ChargeLimitLogic.confirmState(true, root._target, parsed.value) === "confirmed") {
+        // Un éxito tardío —pkexec terminó después de que el timer declarara el
+        // fallo— tiene que limpiar el error: si no, el mensaje de fallo
+        // sobrevive al valor que ya es el correcto.
+        if (root._target >= 0
+                && ChargeLimitLogic.confirmState(true, root._target, parsed.value) === "confirmed") {
             root.writing = false;
             root.lastError = "";
         }
@@ -198,12 +201,15 @@ Item {
         '      ;;',
         '  esac',
         'fi',
-        'if [ -z "$f" ]; then',
+        // Autodetección: sólo cuando no hay control configurado. Un
+        // chargeControl explícito es autoritativo — si no resuelve, el estado
+        // es "sin soporte" y no se escribe sobre otro control en silencio.
+        'if [ -z "$cfg" ] && [ -z "$f" ]; then',
         '  for d in "$ps"/BAT*/; do',
         '    if [ -r "${d}charge_control_end_threshold" ]; then f="${d}charge_control_end_threshold"; break; fi',
         '  done',
         'fi',
-        'if [ -z "$f" ]; then',
+        'if [ -z "$cfg" ] && [ -z "$f" ]; then',
         '  for d in "$drv"/VPC*/; do',
         '    if [ -r "${d}conservation_mode" ]; then f="${d}conservation_mode"; break; fi',
         '  done',

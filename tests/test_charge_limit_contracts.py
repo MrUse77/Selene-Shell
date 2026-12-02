@@ -172,6 +172,35 @@ class ChargeLimitContracts(unittest.TestCase):
             self.assertNotIn("powerprofilesctl", source)
             self.assertNotIn("power-profiles-daemon", source)
 
+class CorrectionContracts(unittest.TestCase):
+    """Pinean la corrección acotada del review: cada una falla si el defecto vuelve."""
+
+    def read_text(self, path):
+        self.assertTrue(path.exists(), f"falta {path}")
+        return path.read_text(encoding="utf-8")
+
+    def test_autodetection_never_overrides_a_configured_control(self):
+        # Un chargeControl explícito es autoritativo: si no resuelve, el estado
+        # es "sin soporte", no "encontré otro control parecido".
+        source = self.read_text(SERVICE)
+        self.assertEqual(
+            source.count("if [ -z \"$cfg\" ] && [ -z \"$f\" ]; then"), 2,
+            "las dos autodetecciones tienen que estar guardadas por la ausencia de config",
+        )
+        self.assertNotIn("'if [ -z \"$f\" ]; then',", source)
+
+    def test_the_value_is_shown_even_when_it_cannot_be_changed(self):
+        # S3: sin cargador se ve el valor real, aunque el switch quede inerte.
+        self.assertIn(
+            'root.projection.sub !== ""', self.read_text(POPUP),
+            "el subtítulo no puede esconderse detrás del motivo",
+        )
+
+    def test_a_late_confirmation_clears_the_failure_message(self):
+        # Si pkexec termina después del timeout, el valor real ya es el objetivo:
+        # el mensaje de fallo no puede sobrevivirle.
+        self.assertIn("root._target >= 0", self.read_text(SERVICE))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

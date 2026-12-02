@@ -107,10 +107,18 @@ function writeScript() {
     return [
         'conf="$3"',
         'bak="$conf.bak"',
+        'tmp="$conf.selene-tmp"',
         'if [ -f "$conf" ]; then',
-        '  cp -a "$conf" "$bak" || exit 4',
+        // Un .bak vacío mentiría sobre el estado anterior: si el respaldo
+        // falla, no se deja un archivo a medias.
+        '  cp -a "$conf" "$bak" || { rm -f "$bak"; exit 4; }',
         'fi',
-        "printf '%s=%s\\n' \"$1\" \"$2\" > \"$conf\" || exit 5",
+        // Escritura atómica: escribir directo al conf lo trunca antes de saber
+        // si el contenido entró, así que un fallo dejaba el drop-in a medias con
+        // el respaldo intacto pero sin restaurar. Con temporal + mv no hay
+        // ventana en la que el conf exista a medio escribir.
+        "printf '%s=%s\\n' \"$1\" \"$2\" > \"$tmp\" || { rm -f \"$tmp\"; exit 5; }",
+        'mv -f "$tmp" "$conf" || { rm -f "$tmp"; exit 6; }',
         'tlp start >/dev/null 2>&1 || {',
         '  if [ -f "$bak" ]; then mv "$bak" "$conf"; else rm -f "$conf"; fi',
         '  tlp start >/dev/null 2>&1',
