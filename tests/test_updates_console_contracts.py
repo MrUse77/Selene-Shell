@@ -7,6 +7,7 @@ import unittest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 POPUP_QML = PROJECT_ROOT / "Modules" / "Bar" / "UpdatesConsolePopup.qml"
+CONSOLE_QML = PROJECT_ROOT / "Services" / "UpdatesConsole.qml"
 WIDGET_QML = PROJECT_ROOT / "Modules" / "Bar" / "UpdatesWidget.qml"
 BAR_QML = PROJECT_ROOT / "Modules" / "Bar" / "Bar.qml"
 BAR_QMLDIR = PROJECT_ROOT / "Modules" / "Bar" / "qmldir"
@@ -83,6 +84,22 @@ desesaparecer con el proceso privilegiado todavía vivo."""
                       "el popup tiene que consultar el predicado de auto-follow")
         self.assertNotIn("onContentHeightChanged: {\n                        contentY", source,
                          "el salto al fondo ya no puede ser incondicional")
+
+    def test_cancelling_an_elevated_command_says_it_may_keep_running(self) -> None:
+        """#46: el probe del feature doc muestra que Quickshell frena sólo el hijo
+directo, así que con `paru --sudo pkexec` la transacción elevada sobrevive al
+cancel. Reportarlo como cancelado a secas es mentir al usuario."""
+        service = self.read(CONSOLE_QML)
+        self.assertIn("cancellationCaveat", service,
+                      "la consola tiene que exponer el aviso de cancelación")
+        self.assertIn("pgrep", service,
+                      "el aviso tiene que nombrar un comando ejecutable para verificarlo")
+        self.assertIn("pkexec", service,
+                      "el aviso depende de que el comando eleve")
+
+        popup = self.read(POPUP_QML)
+        self.assertIn("cancellationCaveat", popup,
+                      "el popup tiene que mostrar el aviso, no sólo guardarlo")
 
     def test_screen_switch_does_not_clear_an_open_console(self) -> None:
         source = self.read(POPUP_QML)
