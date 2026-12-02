@@ -7,8 +7,7 @@ function initialState() {
         status: "idle",
         output: "",
         exitCode: null,
-        error: "",
-        clearOnExit: false
+        error: ""
     };
 }
 
@@ -17,8 +16,7 @@ function copy(state) {
         status: state.status,
         output: state.output,
         exitCode: state.exitCode,
-        error: state.error,
-        clearOnExit: state.clearOnExit
+        error: state.error
     };
 }
 
@@ -35,8 +33,6 @@ function appendLine(state, line) {
 }
 
 function finish(state, code, cancelled) {
-    if (state.clearOnExit) return initialState();
-
     const next = copy(state);
     next.status = cancelled ? "cancelled" : (code === 0 ? "success" : "failure");
     next.exitCode = cancelled ? null : code;
@@ -45,8 +41,6 @@ function finish(state, code, cancelled) {
 }
 
 function fail(state, message) {
-    if (state.clearOnExit) return initialState();
-
     const next = copy(state);
     next.status = "failure";
     next.exitCode = null;
@@ -54,11 +48,25 @@ function fail(state, message) {
     return next;
 }
 
+// Cerrar limpia sólo lo que ya terminó. Un proceso en curso conserva su salida
+// y, sobre todo, el resultado que llega con la consola cerrada se conserva: es
+// un resultado que el usuario todavía no vio. Descartarlo en silencio era el
+// defecto de #47, así que no hay flag que lo haga.
 function close(state) {
-    if (state.status !== "running") return initialState();
-    const next = copy(state);
-    next.clearOnExit = true;
-    return next;
+    if (state.status === "running") return state;
+    return initialState();
+}
+
+// Decides whether fresh output may pull the view down. Only when the user was
+// already at the bottom: scrolling up during a run has to survive the next
+// line, or live scrollback is unusable until the process ends (#48).
+function followsOutput(contentY, viewHeight, contentHeight) {
+    const view = Number(viewHeight) || 0;
+    const content = Number(contentHeight) || 0;
+    if (content <= view) return true;
+
+    const position = Number(contentY) || 0;
+    return position + view >= content - 1;
 }
 
 function statusText(state) {

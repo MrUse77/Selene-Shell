@@ -17,7 +17,6 @@ TestCase {
         compare(started.output, "");
         compare(started.exitCode, null);
         compare(started.error, "");
-        compare(started.clearOnExit, false);
     }
 
     function test_output_lines_are_appended_in_arrival_order() {
@@ -69,25 +68,71 @@ TestCase {
         compare(closed.status, "idle");
         compare(closed.output, "");
         compare(closed.exitCode, null);
-        compare(closed.clearOnExit, false);
     }
 
-    function test_close_while_running_preserves_output_only_until_exit() {
+    function test_close_while_running_keeps_the_output_for_the_reopen() {
         let state = UpdatesConsoleLogic.begin(UpdatesConsoleLogic.initialState());
         state = UpdatesConsoleLogic.appendLine(state, "resolving dependencies");
         state = UpdatesConsoleLogic.close(state);
 
         compare(state.status, "running");
         compare(state.output, "resolving dependencies\n");
-        compare(state.clearOnExit, true);
 
         state = UpdatesConsoleLogic.appendLine(state, "downloading packages");
         compare(state.output, "resolving dependencies\ndownloading packages\n");
+    }
+
+    function test_close_then_exit_keeps_the_late_result() {
+        let state = UpdatesConsoleLogic.begin(UpdatesConsoleLogic.initialState());
+        state = UpdatesConsoleLogic.appendLine(state, "resolving dependencies");
+        state = UpdatesConsoleLogic.close(state);
 
         const finished = UpdatesConsoleLogic.finish(state, 0, false);
-        compare(finished.status, "idle");
-        compare(finished.output, "");
-        compare(finished.exitCode, null);
-        compare(finished.clearOnExit, false);
+
+        compare(finished.status, "success", "un resultado que el usuario no vio no se descarta");
+        compare(finished.exitCode, 0);
+        compare(finished.output, "resolving dependencies\n");
+        compare(UpdatesConsoleLogic.statusText(finished), "Update completed");
+    }
+
+    function test_close_then_failure_keeps_the_exit_code() {
+        let state = UpdatesConsoleLogic.begin(UpdatesConsoleLogic.initialState());
+        state = UpdatesConsoleLogic.close(state);
+
+        const failed = UpdatesConsoleLogic.finish(state, 23, false);
+
+        compare(failed.status, "failure");
+        compare(failed.exitCode, 23);
+        compare(UpdatesConsoleLogic.statusText(failed), "Update failed (exit code 23)");
+    }
+
+    function test_close_then_cancel_reports_cancelled() {
+        let state = UpdatesConsoleLogic.begin(UpdatesConsoleLogic.initialState());
+        state = UpdatesConsoleLogic.appendLine(state, "downloading");
+        state = UpdatesConsoleLogic.close(state);
+
+        const cancelled = UpdatesConsoleLogic.finish(state, null, true);
+
+        compare(cancelled.status, "cancelled");
+        compare(UpdatesConsoleLogic.statusText(cancelled), "Update cancelled");
+    }
+
+    function test_close_clears_a_result_the_user_already_saw() {
+        let state = UpdatesConsoleLogic.begin(UpdatesConsoleLogic.initialState());
+        state = UpdatesConsoleLogic.close(state);
+        state = UpdatesConsoleLogic.finish(state, 0, false);
+
+        const closed = UpdatesConsoleLogic.close(state);
+
+        compare(closed.status, "idle");
+        compare(closed.output, "");
+        compare(closed.exitCode, null);
+    }
+
+    function test_auto_follow_only_when_the_view_is_already_at_the_bottom() {
+        verify(UpdatesConsoleLogic.followsOutput(900, 100, 1000), "en el fondo sigue");
+        verify(UpdatesConsoleLogic.followsOutput(899, 100, 1000), "un pixel arriba sigue contando");
+        verify(!UpdatesConsoleLogic.followsOutput(300, 100, 1000), "scrolleado arriba no se mueve");
+        verify(UpdatesConsoleLogic.followsOutput(0, 100, 40), "contenido mas corto que la vista");
     }
 }
