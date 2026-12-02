@@ -128,3 +128,16 @@ verificado.
   mecanismo, y conservation sin batería → clave global). El gap sigue en pie:
   pkexec + TLP + hardware real no se puede ejercitar acá (sin batería, sin TLP,
   sin ideapad_acpi).
+
+## Entrega
+
+7 commits, 2099 líneas: `docs(design)` ×2, `feat(charge)` ×2, `feat(bar)` ×1 y
+`fix(charge)` ×1 con la corrección del review, más el ajuste de metadatos del
+artboard eliminado. El diseño y el spec van primero porque son lo que el código
+tiene que cumplir; la lógica pura va antes que el servicio, y el popup al final
+porque depende de los dos.
+
+Review nativo tier high (`review-4e2df29cc470af5a`): 4 CRITICAL corregidos y
+aprobados por el validador dirigido. Después del acknowledgement se agregaron
+dos commits de sólo metadatos (`design/battery-popup/layout.json` y esta
+sección): no tocan código ni comportamiento.
