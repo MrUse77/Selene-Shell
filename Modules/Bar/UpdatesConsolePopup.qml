@@ -81,7 +81,7 @@ PanelWindow {
             Row {
                 id: header
                 width: parent.width
-                height: 40
+                height: UpdatesConsole.cancellationCaveat === "" ? 40 : 56
                 spacing: 12
 
                 Column {
@@ -104,6 +104,19 @@ PanelWindow {
                         font.family: Theme.font
                         font.pixelSize: 11
                         elide: Text.ElideRight
+                    }
+
+                    // Un cancel sobre un comando elevado no termina la
+                    // transacción de root: el popup lo dice en vez de dar el
+                    // trabajo por terminado (#46).
+                    Text {
+                        width: parent.width
+                        visible: UpdatesConsole.cancellationCaveat !== ""
+                        text: UpdatesConsole.cancellationCaveat
+                        color: Theme.warning
+                        font.family: Theme.font
+                        font.pixelSize: 10
+                        wrapMode: Text.WordWrap
                     }
                 }
 

@@ -27,7 +27,7 @@ COMMANDS_SUITE_QML = PROJECT_ROOT / "tests" / "commands" / "tst_commands_logic.q
 # env name, shell.json key, default — the full resolution chain per command.
 CHAINS = {
     "audio": ("SHELL_AUDIO_COMMAND", "audioCommand", "pavucontrol"),
-    "updates": ("SHELL_UPDATES_COMMAND", "updatesCommand", "paru -Syu --noconfirm --sudo pkexec"),
+    "updates": ("SHELL_UPDATES_COMMAND", "updatesCommand", "paru -Syu --noconfirm --sudo /usr/bin/pkexec"),
     "copy": ("SHELL_COPY_COMMAND", "copyCommand", "wl-copy"),
     "find": ("SHELL_FIND_COMMAND", "findCommand", "find"),
     "lock": ("SHELL_LOCK_COMMAND", "lockCommand", "hyprlock"),
@@ -77,8 +77,8 @@ class ToolCommandContracts(unittest.TestCase):
         self.assertIn("--sudo", args)
         self.assertEqual(
             args[args.index("--sudo") + 1],
-            "pkexec",
-            "privileged paru steps must use the polkit helper",
+            "/usr/bin/pkexec",
+            "the elevation helper must be the pinned absolute path, not a PATH lookup",
         )
         self.assertIn(
             f'_resolve("SHELL_UPDATES_COMMAND", "updatesCommand", "{default}")',

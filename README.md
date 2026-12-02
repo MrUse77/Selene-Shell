@@ -126,7 +126,7 @@ en el repositorio de dotfiles.
 ## Actualizaciones
 
 El contador de la barra abre una consola propia, sin terminal externa. Ejecuta
-`paru -Syu --noconfirm --sudo pkexec` por defecto, muestra stdout/stderr en vivo,
+`paru -Syu --noconfirm --sudo /usr/bin/pkexec` por defecto, muestra stdout/stderr en vivo,
 informa el código
 de salida y permite cancelar el proceso. **`--noconfirm` no pide confirmación
 antes de instalar las actualizaciones.** Se puede reemplazar el comando con

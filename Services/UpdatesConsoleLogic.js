@@ -69,6 +69,22 @@ function followsOutput(contentY, viewHeight, contentHeight) {
     return position + view >= content - 1;
 }
 
+// Cancelar frena el proceso trackeado, y Quickshell sólo mata el hijo directo:
+// un nieto sobrevive (medido con un probe, ver odd/tasks/console-elevation.md
+// L2). Una corrida cancelada puede tener un paso privilegiado todavía vivo, así
+// que el popup lo informa en vez de dar el trabajo por terminado (#46).
+//
+// No hay heurística de "eleva o no": un override puede elevar sin nombrar
+// pkexec ni sudo (paru lo hace solo, y existen doas/run0/wrappers), y callarlo
+// justo cuando la transacción de root sigue viva es el peor error posible. La
+// redacción es neutra para no afirmar de más.
+function cancellationCaveat(state) {
+    if (state.status !== "cancelled") return "";
+
+    return "The update may still be running in the background. Check with: "
+        + "pgrep -af 'pacman|paru'";
+}
+
 function statusText(state) {
     switch (state.status) {
     case "running":

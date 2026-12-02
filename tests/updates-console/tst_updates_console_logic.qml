@@ -129,6 +129,24 @@ TestCase {
         compare(closed.exitCode, null);
     }
 
+    function test_cancellation_caveat_only_after_a_cancelled_run() {
+        const running = UpdatesConsoleLogic.begin(UpdatesConsoleLogic.initialState());
+        compare(UpdatesConsoleLogic.cancellationCaveat(running), "",
+                "mientras corre todavia no hay nada que advertir");
+
+        const cancelled = UpdatesConsoleLogic.finish(running, null, true);
+        verify(UpdatesConsoleLogic.cancellationCaveat(cancelled).indexOf("pgrep") !== -1,
+               "el aviso tiene que nombrar un comando ejecutable");
+
+        compare(UpdatesConsoleLogic.cancellationCaveat(
+                    UpdatesConsoleLogic.finish(running, 0, false)), "",
+                "un exito no deja transaccion viva");
+        compare(UpdatesConsoleLogic.cancellationCaveat(
+                    UpdatesConsoleLogic.finish(running, 1, false)), "",
+                "un fallo tampoco");
+        compare(UpdatesConsoleLogic.cancellationCaveat(UpdatesConsoleLogic.initialState()), "");
+    }
+
     function test_auto_follow_only_when_the_view_is_already_at_the_bottom() {
         verify(UpdatesConsoleLogic.followsOutput(900, 100, 1000), "en el fondo sigue");
         verify(UpdatesConsoleLogic.followsOutput(899, 100, 1000), "un pixel arriba sigue contando");

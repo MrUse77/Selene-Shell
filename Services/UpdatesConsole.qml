@@ -20,6 +20,11 @@ Item {
     readonly property string statusText: UpdatesConsoleLogic.statusText(_state)
     readonly property bool running: status === "running"
 
+    // El aviso de cancelación vive en la lógica pura, donde la suite QML puede
+    // fijar la condición de verdad. Ver `cancellationCaveat` en
+    // UpdatesConsoleLogic.js y odd/tasks/console-elevation.md (#46).
+    readonly property string cancellationCaveat: UpdatesConsoleLogic.cancellationCaveat(_state)
+
     function start() {
         if (running) return;
 
@@ -59,7 +64,11 @@ Item {
 
     // Mientras corre, el log sobrevive al cierre hasta el resultado; una vez
     // terminado, o si ya estaba terminado, la próxima apertura empieza vacía.
+    // Un cancel no está "terminado": cerrar no puede borrar el aviso de que el
+    // proceso puede seguir vivo, o el usuario lo pierde con el primer Esc y
+    // reabre en "Ready to update". Se va recién cuando arranca una corrida nueva.
     function close() {
+        if (cancellationCaveat !== "") return;
         _state = UpdatesConsoleLogic.close(_state);
     }
 
