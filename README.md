@@ -223,3 +223,9 @@ Modules/Dashboard/       control center
 Modules/Notifications/   servidor e historial freedesktop
 Modules/Osd/             OSD de volumen
 ```
+
+## Contribuir
+
+Flujo, tipos de commit, labels y las cuatro verificaciones que corre el CI:
+**[CONTRIBUTING.md](CONTRIBUTING.md)**. Para reportar, hay formularios en
+`.github/ISSUE_TEMPLATE/` con el componente real que corresponda.
