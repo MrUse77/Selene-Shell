@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "chosen": "01-tope-de-carga.html",
+  "handoffs": {
+    "03-estado-primero.html": {
+      "status": "sent",
+      "queued": true,
+      "sentAt": "2026-12-02T20:44:50.409Z",
+      "startedAt": null,
+      "implementedAt": null
+    },
+    "01-fila-con-interruptor.html": {
+      "status": "sent",
+      "queued": false,
+      "sentAt": "2026-12-02T20:45:58.286Z",
+      "startedAt": null,
+      "implementedAt": null
+    },
+    "01-tope-de-carga.html": {
+      "status": "in_progress",
+      "queued": true,
+      "sentAt": "2026-12-02T20:53:26.841Z",
+      "startedAt": "2026-12-02T20:56:07.274Z",
+      "implementedAt": null,
+      "note": "Front del tope de carga en implementación sobre odd/tasks/charge-limit.md (T1-T4), delegado a un writer. El popup usa la fila del artboard: switch, subtítulo con el mecanismo detectado y bloque de ausencia cuando el hardware no expone control."
+    }
+  }
+}

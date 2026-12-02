@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Estados de la batería</title>
+<style>
+/* Tokens de Services/Theme.qml (Tokyo Night). --dim es mix(text, textDim, 0.55):
+   textDim puro no llega a AA para metadato chico sobre --bg, y --gray sólo sirve
+   de borde, nunca de texto. */
+:root{
+  --bg:#1a1b26; --bg-deep:#11111b; --surface:#24283b; --surface-bright:#2b2f45;
+  --text:#c0caf5; --dim:#868fba; --accent:#7aa2f7; --urgent:#f7768e;
+  --success:#9ece6a; --warning:#e0af68; --purple:#bb9af7; --cyan:#7dcfff; --gray:#414868;
+  --r-card:16px; --r-inner:10px;
+  --font:ui-monospace,"Hack Nerd Font","CaskaydiaMono Nerd Font",monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--bg-deep);color:var(--text);
+  font-family:var(--font);font-size:13px;line-height:1.5}
+.stage{padding:28px;display:flex;flex-direction:column;gap:24px;align-items:center}
+.bar{width:100%;max-width:1180px;height:34px;background:var(--bg);border:1px solid var(--surface);
+  border-radius:0 0 8px 8px;display:flex;align-items:center;justify-content:space-between;
+  padding:0 14px;font-size:12px;color:var(--dim)}
+.bar .right{display:flex;gap:16px;align-items:center;color:var(--text)}
+.chip{background:var(--surface-bright);border-radius:9px;padding:2px 9px;display:flex;gap:7px;align-items:center}
+.chip .pct{color:var(--cyan)}
+
+/* El popup: el estado es el contenido, no el encabezado de un control */
+.popup{width:416px;background:var(--bg);border:1px solid var(--surface-bright);
+  border-radius:var(--r-card);box-shadow:0 18px 48px #05060bd9;overflow:hidden}
+.status{padding:20px 20px 18px;background:linear-gradient(180deg,#1f2437 0%,var(--bg) 100%)}
+.status .line{display:flex;align-items:flex-end;gap:12px}
+.status .num{font-size:44px;font-weight:600;line-height:.9;letter-spacing:-.03em;color:var(--cyan)}
+.status .num small{font-size:18px;font-weight:400;margin-left:2px}
+.status .now{margin-left:auto;text-align:right;font-size:12px;color:var(--dim);line-height:1.4}
+.status .now b{display:block;color:var(--cyan);font-weight:500;font-size:13px}
+.meter{height:5px;border-radius:3px;background:var(--surface-bright);margin:16px 0 10px;overflow:hidden}
+.meter i{display:block;height:100%;width:84%;background:var(--cyan);border-radius:3px}
+.status .ico{font-size:22px;color:var(--cyan);line-height:1;margin-bottom:1px}
+.facts{display:flex;gap:18px;font-size:11.5px;color:var(--dim)}
+.facts s{text-decoration:none;color:var(--text)}
+.foot{display:flex;justify-content:space-between;border-top:1px solid var(--surface);
+  padding:9px 20px;color:var(--dim);font-size:11px}
+.kbd{border:1px solid var(--gray);border-radius:5px;padding:0 5px;color:var(--dim)}
+
+/* Galería: el mismo bloque, siete situaciones. La forma no cambia, sí el color,
+   el ícono y el texto — nunca sólo el color. */
+.gallery{width:100%;max-width:1180px}
+.gallery h2{font-size:12px;font-weight:500;color:var(--dim);letter-spacing:.06em;
+  text-transform:uppercase;margin:0 0 10px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.cell{background:var(--bg);border:1px solid var(--surface);border-radius:var(--r-card);padding:14px}
+.cell h3{margin:0 0 10px;font-size:11px;font-weight:500;color:var(--dim);
+  text-transform:uppercase;letter-spacing:.05em}
+.view{display:flex;align-items:center;gap:10px}
+.view .g{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;
+  font-size:13px;font-weight:600;border:2px solid currentColor;flex:0 0 auto}
+.view .m{min-width:0}
+.view .m b{display:block;font-size:12px;font-weight:500}
+.view .m span{font-size:11px;color:var(--dim)}
+.cyan{color:var(--cyan)} .ok{color:var(--success)} .warn{color:var(--warning)}
+.bad{color:var(--urgent)} .neut{color:var(--accent)} .off{color:var(--dim)}
+.bar-mini{height:3px;border-radius:2px;background:var(--surface-bright);margin-top:10px;overflow:hidden}
+.bar-mini i{display:block;height:100%;border-radius:2px}
+.why{color:var(--dim);font-size:11.5px;margin:10px 0 0;line-height:1.45}
+.absent{background:var(--surface);border-radius:var(--r-inner);padding:12px}
+.absent b{display:block;font-weight:500;margin-bottom:3px}
+.absent span{color:var(--dim);font-size:11.5px;line-height:1.45}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="bar" role="presentation">
+    <span>1 2 3 4 5</span>
+    <span class="right">
+      <span class="chip"><span aria-hidden="true">󰂄</span><span class="pct">84%</span></span>
+      <span>Lun 14:22</span>
+    </span>
+  </div>
+
+  <main class="popup" aria-label="Estado de la batería">
+    <section class="status" aria-label="Estado actual">
+      <div class="line">
+        <span class="ico" aria-hidden="true">󰂄</span>
+        <span class="num">84<small>%</small></span>
+        <span class="now"><b>Cargando</b>24 min para llenarse</span>
+      </div>
+      <div class="meter" role="img" aria-label="84 por ciento de carga"><i></i></div>
+      <div class="facts">
+        <span>AC <s>conectado</s></span>
+        <span>Baterías <s>1</s></span>
+        <span>Salud <s>no expuesta</s></span>
+      </div>
+    </section>
+    <p class="foot">
+      <span>BAT0 · UPower</span>
+      <span><span class="kbd">Esc</span> cerrar</span>
+    </p>
+  </main>
+
+  <section class="gallery" aria-labelledby="estados">
+    <h2 id="estados">El mismo bloque en cada estado real de UPower</h2>
+    <div class="grid">
+      <article class="cell">
+        <h3>Cargando</h3>
+        <div class="view cyan">
+          <span class="g">84</span>
+          <span class="m"><b>Cargando</b><span>24 min para llenarse</span></span>
+        </div>
+        <div class="bar-mini"><i style="width:84%;background:var(--cyan)"></i></div>
+        <p class="why"><code>state 1</code> · band <code>cyan</code>. El único estado con tiempo de llegada.</p>
+      </article>
+
+      <article class="cell">
+        <h3>Descargando</h3>
+        <div class="view neut">
+          <span class="g">62</span>
+          <span class="m"><b>Descargando</b><span>2 h 15 min restantes</span></span>
+        </div>
+        <div class="bar-mini"><i style="width:62%;background:var(--accent)"></i></div>
+        <p class="why"><code>state 2</code> · band <code>accent</code>. La autonomía es la información que se busca.</p>
+      </article>
+
+      <article class="cell">
+        <h3>Llena</h3>
+        <div class="view ok">
+          <span class="g">100</span>
+          <span class="m"><b>Llena</b><span>Enchufada, sin carga</span></span>
+        </div>
+        <div class="bar-mini"><i style="width:100%;background:var(--success)"></i></div>
+        <p class="why"><code>state 4</code> · band <code>success</code>. No dice «cargando»: no está cargando.</p>
+      </article>
+
+      <article class="cell">
+        <h3>Baja</h3>
+        <div class="view warn">
+          <span class="g">22</span>
+          <span class="m"><b>Descargando</b><span>1 h 05 min restantes</span></span>
+        </div>
+        <div class="bar-mini"><i style="width:22%;background:var(--warning)"></i></div>
+        <p class="why">≤ 25 · band <code>warning</code>. El aviso es color <em>y</em> texto: el ícono cambia de forma.</p>
+      </article>
+
+      <article class="cell">
+        <h3>Crítica</h3>
+        <div class="view bad">
+          <span class="g">8</span>
+          <span class="m"><b>Descargando</b><span>12 min restantes</span></span>
+        </div>
+        <div class="bar-mini"><i style="width:8%;background:var(--urgent)"></i></div>
+        <p class="why">≤ 10 · band <code>urgent</code>. Mismo bloque, no un diálogo de alarma encima.</p>
+      </article>
+
+      <article class="cell">
+        <h3>Vaciándose</h3>
+        <div class="view bad">
+          <span class="g">1</span>
+          <span class="m"><b>Vacía</b><span>Suspendiendo</span></span>
+        </div>
+        <div class="bar-mini"><i style="width:1%;background:var(--urgent)"></i></div>
+        <p class="why"><code>state 3</code> · band <code>urgent</code>. Dice lo que va a pasar, no «0%».</p>
+      </article>
+
+      <article class="cell">
+        <h3>Sin batería</h3>
+        <div class="absent">
+          <b>Este equipo no tiene batería</b>
+          <span>Ni el widget de la barra ni el popup se muestran: no hay estado que
+            informar. Es el caso de un desktop.</span>
+        </div>
+        <p class="why"><code>available: false</code>. No es un 0%: es ausencia. <b>Sin ícono</b>:
+          el glyph de batería sólo se dibuja cuando hay una.</p>
+      </article>
+
+      <article class="cell">
+        <h3>Sin lectura</h3>
+        <div class="absent">
+          <b>Leyendo la batería…</b>
+          <span>UPower todavía no reportó el dispositivo, o la batería está
+            removida. No se inventa un porcentaje.</span>
+        </div>
+        <p class="why"><code>ready: false</code> o sin <code>percentage</code>. Sin barra, sin número
+          y sin ícono: todavía no hay nada que representar.</p>
+      </article>
+    </div>
+  </section>
+</div>
+</body>
+</html>

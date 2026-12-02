@@ -1,0 +1,28 @@
+{
+  "title": "Batería: estados, tope de carga y perfiles de energía",
+  "brief": "Popup del widget de batería de Selene, en tres piezas de diseño independientes: el bloque de estados (qué informa UPower en cada situación, incluida la ausencia de batería), la fila de tope de carga con TLP persistente y con rollback, y el selector de perfiles de energía con detección de fuente. Cada pieza declara qué dibuja cuando no hay soporte, en vez de dejar un control inerte.",
+  "artboards": [
+    {
+      "file": "03-estados-de-bateria.html",
+      "title": "Estados de la batería",
+      "tradeoff": "Da a la ausencia y al error una forma propia en vez de un 0% mentiroso, al costo de un popup más alto. El ícono de batería sólo se dibuja si hay una batería.",
+      "width": 1440,
+      "height": 1100
+    },
+    {
+      "file": "01-tope-de-carga.html",
+      "title": "Tope de carga",
+      "tradeoff": "La más compacta y rápida de leer; el switch de una sola fila explica poco el costo de cargar al 100%.",
+      "width": 1440,
+      "height": 1040
+    },
+    {
+      "file": "04-perfiles-de-energia.html",
+      "title": "Perfiles de energía",
+      "tradeoff": "Tres perfiles excluyentes en un segmento, con la ausencia de fuente resuelta como bloque propio; nunca se implementó contra hardware que los exponga, así que su verificación es la más débil de las tres piezas.",
+      "width": 1440,
+      "height": 1040
+    }
+  ],
+  "feature": "odd/tasks/charge-limit.md"
+}
