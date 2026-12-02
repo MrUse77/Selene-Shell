@@ -27,6 +27,13 @@ Item {
     property string updatesConsoleScreen: ""
     property real updatesConsoleCenterX: 0
 
+    // Popup de tope de carga por barra
+    property bool chargeOpen: false
+    property string chargeScreen: ""
+    // Centro del widget de batería en coordenadas de pantalla: el popup se
+    // centra ahí, igual que el selector de audio con su número de volumen.
+    property real chargeCenterX: 0
+
     // Notificaciones
     property bool dnd: false
     property int unread: 0
@@ -71,6 +78,16 @@ Item {
             updatesConsoleOpen = true;
         }
         return updatesConsoleOpen;
+    }
+
+    function toggleCharge(screenName, centerX) {
+        if (chargeOpen && chargeScreen === screenName) {
+            chargeOpen = false;
+        } else {
+            chargeScreen = screenName;
+            chargeCenterX = centerX ?? 0;
+            chargeOpen = true;
+        }
     }
 
     function addHistory(appName, summary, body, urgency) {

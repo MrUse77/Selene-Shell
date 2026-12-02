@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Perfiles de energía</title>
+<style>
+:root{
+  --bg:#1a1b26; --bg-deep:#11111b; --surface:#24283b; --surface-bright:#2b2f45;
+  --text:#c0caf5; --dim:#868fba; --accent:#7aa2f7; --urgent:#f7768e;
+  --success:#9ece6a; --warning:#e0af68; --purple:#bb9af7; --cyan:#7dcfff; --gray:#414868;
+  --r-card:16px; --r-inner:10px;
+  --font:ui-monospace,"Hack Nerd Font","CaskaydiaMono Nerd Font",monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--bg-deep);color:var(--text);
+  font-family:var(--font);font-size:13px;line-height:1.5}
+.stage{padding:28px;display:flex;flex-direction:column;gap:24px;align-items:center}
+.bar{width:100%;max-width:1180px;height:34px;background:var(--bg);border:1px solid var(--surface);
+  border-radius:0 0 8px 8px;display:flex;align-items:center;justify-content:space-between;
+  padding:0 14px;font-size:12px;color:var(--dim)}
+.bar .right{display:flex;gap:16px;align-items:center;color:var(--text)}
+.chip{background:var(--surface-bright);border-radius:9px;padding:2px 9px;display:flex;gap:7px;align-items:center}
+.chip .pct{color:var(--cyan)}
+
+.popup{width:416px;background:var(--bg);border:1px solid var(--surface-bright);
+  border-radius:var(--r-card);box-shadow:0 18px 48px #05060bd9;overflow:hidden}
+.status{padding:20px 20px 18px;background:linear-gradient(180deg,#1f2437 0%,var(--bg) 100%)}
+.status .line{display:flex;align-items:flex-end;gap:12px}
+.status .ico{font-size:22px;color:var(--cyan);line-height:1}
+.status .num{font-size:44px;font-weight:600;line-height:.9;letter-spacing:-.03em;color:var(--cyan)}
+.status .num small{font-size:18px;font-weight:400;margin-left:2px}
+.status .now{margin-left:auto;text-align:right;font-size:12px;color:var(--dim);line-height:1.4}
+.status .now b{display:block;color:var(--cyan);font-weight:500;font-size:13px}
+.meter{height:5px;border-radius:3px;background:var(--surface-bright);margin:16px 0 10px;overflow:hidden}
+.meter i{display:block;height:100%;width:84%;background:var(--cyan);border-radius:3px}
+.facts{display:flex;gap:18px;font-size:11.5px;color:var(--dim)}
+.facts s{text-decoration:none;color:var(--text)}
+
+.control{padding:16px 20px 20px;border-top:1px solid var(--surface)}
+.control h2{margin:0 0 3px;font-size:12px;font-weight:500;color:var(--text)}
+.control .hint{color:var(--dim);font-size:11.5px;margin:0 0 12px}
+.seg{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;background:var(--surface);
+  border-radius:var(--r-inner);padding:4px}
+.seg button{appearance:none;border:0;background:transparent;color:var(--dim);font:inherit;
+  font-size:12px;padding:9px 6px;border-radius:7px;cursor:pointer;
+  transition:background .15s ease,color .15s ease}
+.seg button[aria-pressed="true"]{background:var(--surface-bright);color:var(--text);
+  box-shadow:inset 0 0 0 1px #3d4560}
+.seg button em{display:block;font-size:10.5px;color:var(--dim);font-style:normal;margin-top:3px}
+.seg button[aria-pressed="true"] em{color:var(--purple)}
+.seg button:focus-visible{outline:2px solid var(--cyan);outline-offset:1px}
+.seg[aria-disabled="true"] button{cursor:not-allowed;opacity:.5}
+.reason{display:flex;gap:7px;color:var(--warning);font-size:11.5px;margin:10px 0 0}
+.scope{color:var(--dim);font-size:11px;line-height:1.5;margin:12px 0 0}
+.scope code{color:var(--cyan);word-break:break-all}
+.foot{display:flex;justify-content:space-between;border-top:1px solid var(--surface);
+  padding:9px 20px;color:var(--dim);font-size:11px}
+.kbd{border:1px solid var(--gray);border-radius:5px;padding:0 5px;color:var(--dim)}
+
+.states{width:100%;max-width:1180px}
+.states h2{font-size:12px;font-weight:500;color:var(--dim);letter-spacing:.06em;
+  text-transform:uppercase;margin:0 0 10px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.card{background:var(--bg);border:1px solid var(--surface);border-radius:var(--r-card);padding:14px}
+.card h3{margin:0 0 10px;font-size:11px;font-weight:500;color:var(--dim);
+  text-transform:uppercase;letter-spacing:.05em}
+.card p{margin:0;font-size:12px}
+.card .why{color:var(--dim);font-size:11.5px;margin-top:9px;line-height:1.45}
+.absent{background:var(--surface);border-radius:var(--r-inner);padding:12px}
+.absent b{display:block;font-weight:500;margin-bottom:3px}
+.absent span{color:var(--dim);font-size:11.5px;line-height:1.45}
+.fail{background:#2a1d24;border-radius:var(--r-inner);padding:12px;color:var(--urgent)}
+.fail b{display:block;font-weight:500;margin-bottom:3px}
+.fail span{color:var(--dim);font-size:11.5px;line-height:1.45}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="bar" role="presentation">
+    <span>1 2 3 4 5</span>
+    <span class="right">
+      <span class="chip"><span aria-hidden="true">󰂄</span><span class="pct">84%</span></span>
+      <span>Lun 14:22</span>
+    </span>
+  </div>
+
+  <main class="popup" aria-label="Batería y energía">
+    <section class="status" aria-label="Estado de la batería">
+      <div class="line">
+        <span class="ico" aria-hidden="true">󰂄</span>
+        <span class="num">84<small>%</small></span>
+        <span class="now"><b>Cargando</b>24 min para llenarse</span>
+      </div>
+      <div class="meter" role="img" aria-label="84 por ciento de carga"><i></i></div>
+      <div class="facts">
+        <span>AC <s>conectado</s></span>
+        <span>Baterías <s>1</s></span>
+        <span>Perfil <s>Equilibrado</s></span>
+      </div>
+    </section>
+
+    <section class="control" aria-labelledby="perfil">
+      <h2 id="perfil">Perfil de energía</h2>
+      <p class="hint">Aplica mientras esté elegido. No cambia el tope de carga.</p>
+      <div class="seg" role="group" aria-label="Perfil de energía">
+        <button type="button" aria-pressed="false">Ahorro<em>bajo consumo</em></button>
+        <button type="button" aria-pressed="true">Equilibrado<em>default</em></button>
+        <button type="button" aria-pressed="false">Rendimiento<em>sin límite</em></button>
+      </div>
+      <p class="scope">Se escribe vía <code>platform_profile</code> cuando el kernel lo expone; si no,
+        vía <code>powerprofilesctl</code>. Acá no hay ninguna de las dos, así que esta sección no se
+        dibuja.</p>
+    </section>
+
+    <p class="foot">
+      <span>BAT0 · ícono sólo si hay batería</span>
+      <span><span class="kbd">←→</span> cambiar · <span class="kbd">Esc</span> cerrar</span>
+    </p>
+  </main>
+
+  <section class="states" aria-labelledby="estados">
+    <h2 id="estados">Las tres formas de la sección</h2>
+    <div class="grid">
+      <article class="card">
+        <h3>Con fuente</h3>
+        <div class="seg" role="group" aria-label="Perfil de energía (ejemplo)">
+          <button type="button" aria-pressed="false">Ahorro<em>bajo consumo</em></button>
+          <button type="button" aria-pressed="true">Equilibrado<em>default</em></button>
+          <button type="button" aria-pressed="false">Rendimiento<em>sin límite</em></button>
+        </div>
+        <p class="why">Tres estados excluyentes, uno activo. Cambiar aplica al instante y se relee el real.</p>
+      </article>
+      <article class="card">
+        <h3>Sin fuente</h3>
+        <div class="absent">
+          <b>Sin perfiles de energía</b>
+          <span>El equipo no expone <code>platform_profile</code> y
+            <code>power-profiles-daemon</code> no está activo. No hay perfil que elegir.</span>
+        </div>
+        <p class="why">Es el caso de esta máquina. La sección no aparece: no queda un segmento inerte.</p>
+      </article>
+      <article class="card">
+        <h3>Fallo al escribir</h3>
+        <div class="fail">
+          <b>No se aplicó el perfil</b>
+          <span> Se canceló la autenticación. Sigue en Equilibrado, el valor real del sistema.</span>
+        </div>
+        <p class="why">Dice el motivo y vuelve al valor real: nunca muestra el elegido como si hubiera pasado.</p>
+      </article>
+    </div>
+  </section>
+</div>
+</body>
+</html>
