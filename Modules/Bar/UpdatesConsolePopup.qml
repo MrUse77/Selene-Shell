@@ -4,6 +4,7 @@ import Quickshell.Wayland
 import Quickshell.Hyprland
 import "../../Services"
 import "../../Components"
+import "../../Services/UpdatesConsoleLogic.js" as UpdatesConsoleLogic
 
 // Consola de actualización anclada al widget (#37). No es una terminal: sólo
 // muestra stdout/stderr del proceso tracked y permite cancelarlo.
@@ -149,8 +150,16 @@ PanelWindow {
                     contentWidth: width
                     contentHeight: outputText.implicitHeight
 
+                    // El auto-follow sólo aplica si la vista ya estaba al fondo.
+                    // Si el usuario scrolleó para leer salida previa, la próxima
+                    // línea no puede devolverlo al final (#48).
+                    property bool follow: true
+
+                    onContentYChanged: {
+                        follow = UpdatesConsoleLogic.followsOutput(contentY, height, contentHeight);
+                    }
                     onContentHeightChanged: {
-                        contentY = Math.max(0, contentHeight - height);
+                        if (follow) contentY = Math.max(0, contentHeight - height);
                     }
 
                     Text {

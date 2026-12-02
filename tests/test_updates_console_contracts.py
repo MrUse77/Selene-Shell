@@ -59,6 +59,31 @@ class UpdatesConsoleIntegrationContracts(unittest.TestCase):
         self.assertIn("property real updatesConsoleCenterX", source)
         self.assertIn("function toggleUpdatesConsole(screenName, centerX)", source)
 
+    def test_widget_stays_reachable_while_an_update_runs(self) -> None:
+        """#49: si el contador llega a 0 mientras corre, el widget no puede
+desesaparecer con el proceso privilegiado todavía vivo."""
+        source = self.read(WIDGET_QML)
+        visible_line = next(
+            (line for line in source.splitlines() if line.strip().startswith("visible:")), None
+        )
+        self.assertIsNotNone(visible_line, "el widget tiene que declarar su visibilidad")
+        self.assertIn("UpdatesConsole.running", visible_line,
+                      "el widget no puede depender solo del contador de pendientes")
+        self.assertIn("updatesConsoleOpen", visible_line,
+                      "una consola abierta también tiene que mantenerlo alcanzable")
+
+    def test_popup_auto_follows_only_when_already_at_the_bottom(self) -> None:
+        """#48: el salto al fondo tiene que estar condicionado, no incondicional.
+
+        La decisión vive en el predicado puro `followsOutput`, que cubre la suite
+        QML; acá se verifica que el popup lo use en vez de saltar siempre.
+        """
+        source = self.read(POPUP_QML)
+        self.assertIn("UpdatesConsoleLogic.followsOutput", source,
+                      "el popup tiene que consultar el predicado de auto-follow")
+        self.assertNotIn("onContentHeightChanged: {\n                        contentY", source,
+                         "el salto al fondo ya no puede ser incondicional")
+
     def test_screen_switch_does_not_clear_an_open_console(self) -> None:
         source = self.read(POPUP_QML)
         self.assertIn("else if (!ShellState.updatesConsoleOpen)", source)

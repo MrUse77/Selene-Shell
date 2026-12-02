@@ -11,7 +11,10 @@ BarWidget {
     hoverable: true
     active: UpdatesConsole.running || (ShellState.updatesConsoleOpen && ShellState.updatesConsoleScreen === (root.screen?.name ?? ""))
 
-    visible: Updates.count > 0
+    // Un update en curso tiene que seguir alcanzable aunque el contador llegue a
+    // 0: si no, el proceso privilegiado queda vivo sin forma de reabrirlo,
+    // cancelarlo ni ver el resultado (#49).
+    visible: Updates.count > 0 || UpdatesConsole.running || ShellState.updatesConsoleOpen
     height: 32
     width: row.implicitWidth + 16
 
@@ -45,7 +48,11 @@ BarWidget {
         onClicked: {
             const centerX = row.mapToItem(null, row.width / 2, 0).x + Geometry.barMarginSide;
             const open = ShellState.toggleUpdatesConsole(root.screen?.name ?? "", centerX);
-            if (open) UpdatesConsole.start();
+            // Reabrir no es arrancar: con una corrida en curso o un resultado
+            // pendiente el clic sólo muestra la consola. Arrancar queda para
+            // cuando está en reposo, o `start()` devolvería la vista a vacío y
+            // se llevaría el resultado que el usuario todavía no vio (#47).
+            if (open && UpdatesConsole.status === "idle") UpdatesConsole.start();
         }
     }
 }
