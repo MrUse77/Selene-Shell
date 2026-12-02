@@ -43,6 +43,12 @@ ShellRoot {
     Variants {
         model: Quickshell.screens
 
+        BatteryPopup {}
+    }
+
+    Variants {
+        model: Quickshell.screens
+
         UpdatesConsolePopup {}
     }
 

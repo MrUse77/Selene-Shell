@@ -32,6 +32,7 @@ BarWidget {
         }
 
         Text {
+            id: percent
             anchors.verticalCenter: parent.verticalCenter
             text: Battery.hasPercentage ? Battery.roundedPercent + "%" : "—"
             color: Battery.hasPercentage ? Theme.text : Theme.textDim
@@ -47,6 +48,18 @@ BarWidget {
             color: Theme.cyan
             font.family: Theme.font
             font.pixelSize: 11
+        }
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        cursorShape: Qt.PointingHandCursor
+        onClicked: {
+            // El popup se centra en el porcentaje, igual que el de audio:
+            // mapToItem(null) da coordenadas de la superficie de la barra y
+            // se suma el inset lateral para pasar un centro de pantalla.
+            const centerX = percent.mapToItem(null, percent.width / 2, 0).x + Geometry.barMarginSide;
+            ShellState.toggleCharge(screen?.name ?? "", centerX);
         }
     }
 }
