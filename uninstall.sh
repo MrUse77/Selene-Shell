@@ -47,16 +47,14 @@ fi
 # No se borra un directorio que no instaló este proyecto. La prueba es el
 # marcador que escribe install.sh: `shell.qml` sola la tiene cualquier cosa.
 if ! is_selene_tree "$PREFIX"; then
-    if [ "$DRY_RUN" = 1 ]; then
-        printf 'aviso: %s no tiene marcador de Selene; sólo se informa\n' "$PREFIX" >&2
-    elif [ "$FORCE" = 1 ]; then
+    if [ "$FORCE" = 1 ]; then
         printf 'aviso: %s no tiene marcador de Selene; --force: se borra igual\n' "$PREFIX" >&2
     else
+        # `--dry-run` tampoco pasa: informar un plan de borrado sobre un árbol
+        # ajeno y salir 0 era aprobar algo que la corrida real rechaza.
         die "no parece una instalación de Selene (falta $MARKER): $PREFIX
-  Para ver qué se borraría sin tocar nada:
-    $0 --dry-run
   Si sabés que ese árbol es de Selene, borralo igual con:
-    $0 --force"
+    SELENE_PREFIX=\"$PREFIX\" $0 --force"
     fi
 fi
 

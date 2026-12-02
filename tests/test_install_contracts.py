@@ -198,6 +198,76 @@ class InstallerContracts(unittest.TestCase):
                 self.assertTrue((real_home / "tesis.txt").exists(), "se movió o borró el HOME")
                 self.assertTrue(real_home.exists())
 
+    def test_a_dotdot_component_is_normalized_like_before(self) -> None:
+        """Rechazar todo `..` era un cambio de comportamiento no pedido: un prefijo
+        como `/opt/foo/../bar` funcionaba antes y tiene que seguir funcionando. El
+        escape `$HOME/..` sigue cayendo en `/` y se rechaza."""
+        prefix_sh = ROOT / "scripts" / "prefix.sh"
+
+        normalized = subprocess.run(
+            ["bash", "-c", f'source "{prefix_sh}"; validate_prefix "{self.home}/sub/../casa" "$HOME"'],
+            capture_output=True, text=True,
+            env={"HOME": str(self.home), "PATH": os.environ.get("PATH", "")},
+        )
+        self.assertEqual(normalized.returncode, 0, normalized.stderr)
+        self.assertEqual(normalized.stdout.strip(), str(self.home / "casa"),
+                         "un `..` intermedio tiene que resolverse, no rechazarse")
+
+        escape = subprocess.run(
+            ["bash", "-c", f'source "{prefix_sh}"; validate_prefix "$HOME/.." "$HOME"'],
+            capture_output=True, text=True,
+            env={"HOME": str(self.home), "PATH": os.environ.get("PATH", "")},
+        )
+        self.assertNotEqual(escape.returncode, 0,
+                            "$HOME/.. resuelve a / y la guarda de raíz tiene que rechazarlo")
+
+    def test_prefix_normalization_never_doubles_the_root_slash(self) -> None:
+        """Un prefijo de un solo componente se normalizaba a `//data`, y `//data`
+        no matchea el chequeo que rechaza un ancestro del HOME: `SELENE_PREFIX=/home`
+        pasaba la guarda y el desinstalador borraba /home."""
+        script = f'source "{ROOT / "scripts" / "prefix.sh"}"; validate_prefix /data "$HOME"'
+        result = subprocess.run(
+            ["bash", "-c", script], capture_output=True, text=True,
+            env={"HOME": str(self.home), "PATH": os.environ.get("PATH", "")},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "/data",
+                         "el prefijo normalizado no puede duplicar la barra de la raíz")
+
+    def test_a_prefix_that_contains_the_home_is_refused(self) -> None:
+        """La guarda de ancestro tiene que valer también con `--force`: es la que
+        evita que el desinstalador borre el HOME entero."""
+        nested_home = self.home / "casa"
+        nested_home.mkdir()
+        (nested_home / "tesis.txt").write_text("no tocar\n", encoding="utf-8")
+
+        for script in (INSTALL, UNINSTALL):
+            with self.subTest(script=script.name):
+                result = self.run_script(
+                    script, "--force",
+                    env={"HOME": str(nested_home), "SELENE_PREFIX": str(self.home)},
+                )
+                self.assertNotEqual(result.returncode, 0,
+                                    "un ancestro del HOME no puede ser el prefijo")
+                self.assertTrue((nested_home / "tesis.txt").exists(), "se tocó el HOME")
+                self.assertTrue(self.home.exists())
+
+    def test_uninstall_removes_the_symlink_and_not_its_target(self) -> None:
+        """El prefijo se opera por nombre: si es un symlink, borrar el enlace no
+        puede llevarse el árbol del otro lado."""
+        self.assertEqual(self.run_script(INSTALL).returncode, 0)
+        real = self.prefix.parent / "arbol-real"
+        self.prefix.rename(real)
+        link = self.home / "enlace"
+        link.symlink_to(real)
+
+        result = self.run_script(UNINSTALL, env={"SELENE_PREFIX": str(link)})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(link.is_symlink(), "el enlace tiene que desaparecer")
+        self.assertTrue((real / "shell.qml").is_file(),
+                        "el destino del enlace no se puede borrar desde el enlace")
+
     def test_old_quickshell_is_rejected_before_touching_anything(self) -> None:
         self.stub_version("0.2.0")
         result = self.run_script(INSTALL)
@@ -281,6 +351,36 @@ class InstallerContracts(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(foreign.exists(), "--force es la salida y tiene que funcionar")
 
+    # ---- Lock de exclusión mutua (R3-002) ----
+
+    def test_install_does_not_truncate_a_preexisting_lock_file(self) -> None:
+        self.prefix.parent.mkdir(parents=True)
+        lock = self.prefix.parent / "selene.lock"
+        lock.write_text("dato-del-usuario\n", encoding="utf-8")
+
+        result = self.run_script(INSTALL)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(lock.read_text(encoding="utf-8"), "dato-del-usuario\n",
+                         "abrir el lock no puede truncar un archivo que ya existía")
+
+    def test_install_refuses_a_lock_that_is_a_symlink(self) -> None:
+        target = self.home / "tesis.txt"
+        target.write_text("no tocar\n", encoding="utf-8")
+        self.prefix.parent.mkdir(parents=True)
+        lock = self.prefix.parent / "selene.lock"
+        lock.symlink_to(target)
+
+        result = self.run_script(INSTALL)
+
+        self.assertNotEqual(result.returncode, 0,
+                            "un symlink en el lock es una escritura fuera del prefijo")
+        self.assertIn("SELENE_PREFIX", result.stderr,
+                      "el rechazo debe nombrar su salida ejecutable")
+        self.assertEqual(target.read_text(encoding="utf-8"), "no tocar\n",
+                         "el lock no puede truncar el destino del symlink")
+        self.assertTrue(lock.is_symlink(), "no debe reemplazar el symlink")
+
     def test_install_refuses_to_replace_a_prefix_without_marker(self) -> None:
         foreign = self.home / "ocupado"
         foreign.mkdir()
@@ -295,18 +395,66 @@ class InstallerContracts(unittest.TestCase):
         self.assertEqual(list(foreign.parent.glob("ocupado.bak.*")), [],
                          "no debe respaldar un árbol ajeno")
 
+    def test_is_selene_tree_honours_the_callers_marker(self) -> None:
+        tree = self.home / "tree"
+        tree.mkdir()
+        (tree / "otro-marcador").write_text("name=selene\n", encoding="utf-8")
+        probe = (
+            'source "$1/scripts/prefix.sh"\n'
+            'if is_selene_tree "$2"; then echo default-si; else echo default-no; fi\n'
+            'MARKER=otro-marcador\n'
+            'if is_selene_tree "$2"; then echo custom-si; else echo custom-no; fi\n'
+        )
+        result = subprocess.run(
+            ["bash", "-c", probe, "probe", str(ROOT), str(tree)],
+            capture_output=True, text=True, timeout=30,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split(), ["default-no", "custom-si"],
+                         "is_selene_tree tiene que usar el MARKER del que llama, no uno fijo")
+
+    def test_install_refuses_a_dangling_symlink_at_the_prefix(self) -> None:
+        self.prefix.parent.mkdir(parents=True)
+        self.prefix.symlink_to(self.home / "no-existe")
+
+        result = self.run_script(INSTALL)
+
+        self.assertNotEqual(result.returncode, 0,
+                            "un symlink roto en el prefijo está ocupado igual que un directorio")
+        self.assertIn("--force", result.stderr, "el rechazo debe nombrar su salida ejecutable")
+        self.assertTrue(self.prefix.is_symlink(), "no debe mover un prefijo que no puede apropiarse")
+
+    def test_install_force_replaces_a_dangling_symlink_at_the_prefix(self) -> None:
+        self.prefix.parent.mkdir(parents=True)
+        self.prefix.symlink_to(self.home / "no-existe")
+
+        result = self.run_script(INSTALL, "--force")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.prefix / MARKER).is_file(),
+                        "el prefijo tiene que quedar como árbol de Selene")
+        self.assertTrue(self.prefix.is_dir() and not self.prefix.is_symlink())
+        backups = list(self.prefix.parent.glob("selene.bak.*"))
+        self.assertEqual(len(backups), 1, "el symlink previo no puede desaparecer sin respaldo")
+        self.assertTrue(backups[0].is_symlink(), "el respaldo del symlink es el symlink")
+
     def test_install_force_replaces_a_prefix_without_marker(self) -> None:
         foreign = self.home / "ocupado"
         foreign.mkdir()
         (foreign / "shell.qml").write_text("// ajeno\n", encoding="utf-8")
+        (foreign / "notas.txt").write_text("no tocar\n", encoding="utf-8")
 
         result = self.run_script(INSTALL, "--force", env={"SELENE_PREFIX": str(foreign)})
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((foreign / MARKER).is_file())
         self.assertTrue((foreign / "Modules").is_dir())
-        self.assertEqual(len(list(foreign.parent.glob("ocupado.bak.*"))), 1,
-                         "el árbol anterior no puede perderse")
+        backups = list(foreign.parent.glob("ocupado.bak.*"))
+        self.assertEqual(len(backups), 1, "el árbol anterior no puede perderse")
+        self.assertEqual((backups[0] / "notas.txt").read_text(encoding="utf-8"), "no tocar\n",
+                         "un backup vacío no sirve: tiene que conservar el contenido ajeno")
+        self.assertEqual((backups[0] / "shell.qml").read_text(encoding="utf-8"), "// ajeno\n")
 
     def test_install_refuses_a_prefix_that_is_a_regular_file(self) -> None:
         occupied = self.home / "ocupado"
@@ -326,8 +474,84 @@ class InstallerContracts(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((occupied / MARKER).is_file(), "el prefijo tiene que quedar como árbol")
-        self.assertEqual(len(list(occupied.parent.glob("ocupado.bak.*"))), 1,
-                         "un archivo previo no puede desaparecer sin respaldo")
+        backups = list(occupied.parent.glob("ocupado.bak.*"))
+        self.assertEqual(len(backups), 1, "un archivo previo no puede desaparecer sin respaldo")
+        self.assertTrue(backups[0].is_file(),
+                        "el respaldo de un archivo suelto tiene que ser un archivo")
+        self.assertEqual(backups[0].read_text(encoding="utf-8"), "archivo suelto\n",
+                         "el respaldo tiene que conservar el contenido original")
+
+    def test_a_symlinked_home_is_rejected_as_the_prefix_even_with_force(self) -> None:
+        """Con el HOME enlazado, el prefijo literal y el HOME canónico no coincidían,
+        así que `--force` movía o borraba el enlace del HOME en vez de rechazarlo."""
+        real_home = self.home / "real-home"
+        real_home.mkdir()
+        (real_home / "tesis.txt").write_text("no tocar\n", encoding="utf-8")
+        linked_home = self.home / "link-home"
+        linked_home.symlink_to(real_home)
+
+        for script in (INSTALL, UNINSTALL):
+            with self.subTest(script=script.name):
+                result = self.run_script(
+                    script, "--force",
+                    env={"HOME": str(linked_home), "SELENE_PREFIX": str(linked_home)},
+                )
+                self.assertNotEqual(result.returncode, 0,
+                                    "el HOME enlazado no puede ser el prefijo, ni con --force")
+                self.assertTrue(linked_home.is_symlink(), "no se puede tocar el enlace del HOME")
+                self.assertTrue((real_home / "tesis.txt").exists())
+
+    def test_the_suggested_install_command_acts_on_the_same_prefix(self) -> None:
+        """Un `--force` sin reinyectar SELENE_PREFIX apunta al prefijo por defecto:
+        seguir el rechazo operaría sobre otra instalación."""
+        foreign = self.home / "ocupado"
+        foreign.mkdir()
+        (foreign / "shell.qml").write_text("// ajeno\n", encoding="utf-8")
+
+        result = self.run_script(INSTALL, env={"SELENE_PREFIX": str(foreign)})
+        self.assertNotEqual(result.returncode, 0)
+
+        suggested = [line.strip() for line in result.stderr.splitlines() if "--force" in line]
+        self.assertEqual(len(suggested), 1, f"hace falta un único comando sugerido: {result.stderr}")
+        self.assertIn(f'SELENE_PREFIX="{foreign}"', suggested[0],
+                      "el comando sugerido tiene que apuntar a este prefijo, no al default")
+
+        ran = subprocess.run(["bash", "-c", suggested[0]], capture_output=True, text=True,
+                             env=self.env, timeout=60)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertTrue((foreign / MARKER).is_file(),
+                        "el comando sugerido tiene que resolver este mismo prefijo")
+
+    def test_the_suggested_uninstall_command_acts_on_the_same_prefix(self) -> None:
+        foreign = self.home / "ajeno"
+        foreign.mkdir()
+        (foreign / "shell.qml").write_text("// ajeno\n", encoding="utf-8")
+
+        result = self.run_script(UNINSTALL, env={"SELENE_PREFIX": str(foreign)})
+        self.assertNotEqual(result.returncode, 0)
+
+        suggested = [line.strip() for line in result.stderr.splitlines() if "--force" in line]
+        self.assertEqual(len(suggested), 1, f"hace falta un único comando sugerido: {result.stderr}")
+        self.assertIn(f'SELENE_PREFIX="{foreign}"', suggested[0],
+                      "el comando sugerido tiene que apuntar a este prefijo, no al default")
+
+        ran = subprocess.run(["bash", "-c", suggested[0]], capture_output=True, text=True,
+                             env=self.env, timeout=60)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertFalse(foreign.exists(), "el comando sugerido tiene que borrar ese árbol")
+
+    def test_uninstall_dry_run_refuses_an_unmarked_prefix(self) -> None:
+        """Un plan de borrado sobre un árbol ajeno con salida 0 es aprobar algo que
+        la corrida real rechaza."""
+        foreign = self.home / "ajeno"
+        foreign.mkdir()
+        (foreign / "shell.qml").write_text("// ajeno\n", encoding="utf-8")
+
+        result = self.run_script(UNINSTALL, "--dry-run", env={"SELENE_PREFIX": str(foreign)})
+
+        self.assertNotEqual(result.returncode, 0, "--dry-run no puede avalar un árbol ajeno")
+        self.assertNotIn("Se eliminaría", result.stdout)
+        self.assertTrue((foreign / "shell.qml").exists())
 
     # ---- Recuperación del backup de config (#41) ----
 
@@ -401,10 +625,11 @@ class InstallerContracts(unittest.TestCase):
 
         codes = [run.returncode for run in runs]
         self.assertEqual(codes.count(0), 1, f"exactamente una instalación debe ganar: {codes}")
-        self.assertFalse((self.prefix / "selene").exists(),
-                         "el staging se anidó dentro del prefijo")
         self.assertEqual(list(self.prefix.parent.glob("selene.new.*")), [],
                          "quedó un staging huérfano")
+        nested = [p.name for p in self.prefix.iterdir()
+                  if p.name == "selene" or p.name.startswith("selene.new.")]
+        self.assertEqual(nested, [], f"el staging se anidó dentro del prefijo: {nested}")
 
 
 if __name__ == "__main__":

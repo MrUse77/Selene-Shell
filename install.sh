@@ -43,14 +43,16 @@ done
 PREFIX="$(validate_prefix "$PREFIX" "$HOME")" || exit 1
 
 # Un prefijo ocupado sólo se reemplaza si el marcador acredita que es nuestro.
-# `shell.qml` no alcanza: cualquier directorio puede tener uno.
-if [ -e "$PREFIX" ] && ! is_selene_tree "$PREFIX"; then
+# `shell.qml` no alcanza: cualquier directorio puede tener uno. Un symlink
+# también es un prefijo ocupado, aunque esté roto y `-e` no lo vea: la
+# activación lo corre con `-e` || `-L` y la puerta tiene que coincidir.
+if { [ -e "$PREFIX" ] || [ -L "$PREFIX" ]; } && ! is_selene_tree "$PREFIX"; then
     if [ "$FORCE" = 1 ]; then
         info "prefijo sin marcador; --force: se respalda y se reemplaza"
     else
         die "el prefijo existe y no es una instalación de Selene (falta $MARKER): $PREFIX
   Si es una instalación vieja tuya o un árbol que querés reemplazar:
-    $0 --force
+    SELENE_PREFIX=\"$PREFIX\" $0 --force
   Si no querés tocar ese directorio, elegí otro prefijo:
     SELENE_PREFIX=/otra/ruta $0"
     fi
@@ -83,7 +85,15 @@ info "quickshell $version (mínimo $MIN_QUICKSHELL)"
 LOCK="${PREFIX}.lock"
 command -v flock >/dev/null 2>&1 || die "hace falta 'flock' (paquete 'util-linux')"
 mkdir -p "$(dirname "$LOCK")"
-exec 9>"$LOCK"
+# Abrir con `>` truncaría un lock que ya existía; `>>` lo crea sin pisar
+# contenido previo. Y si hay un symlink, abrirlo escribiría fuera del prefijo
+# (el truncado caería en su destino): se rechaza en vez de seguir el enlace.
+if [ -L "$LOCK" ]; then
+    die "el lock $LOCK es un symlink: abrirlo escribiría fuera del prefijo
+  Elegí otro prefijo:
+    SELENE_PREFIX=/otra/ruta $0"
+fi
+exec 9>>"$LOCK"
 if ! flock -n 9; then
     die "ya hay otra instalación de Selene en curso sobre $PREFIX
   Esperá a que termine y volvé a intentar."
