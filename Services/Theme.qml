@@ -103,9 +103,16 @@ Item {
     readonly property string cyan: _t.cyan
     readonly property string gray: _t.gray
 
-    // ---- Identidad tipográfica (Nerd Font, ver config del sistema) ----
-    readonly property string font: "Hack Nerd Font"
-    readonly property string fontMono: "CaskaydiaMono Nerd Font"
+    // ---- Identidad tipográfica ----
+    // Declarables por la cadena del patrón: SHELL_FONT / SHELL_MONO_FONT →
+    // `fontFamily` / `monoFamily` de shell.json → las Nerd Fonts de siempre. Sin
+    // configurar nada, el resultado es el mismo de antes.
+    readonly property string font: pick(Quickshell.env("SHELL_FONT"),
+                                        Settings.str("fontFamily"),
+                                        "Hack Nerd Font")
+    readonly property string fontMono: pick(Quickshell.env("SHELL_MONO_FONT"),
+                                            Settings.str("monoFamily"),
+                                            "CaskaydiaMono Nerd Font")
     readonly property int fontSize: 13
 
     // ---- Radio de identidad lunar ----

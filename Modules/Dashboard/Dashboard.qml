@@ -196,7 +196,13 @@ PanelWindow {
                             spacing: 3
 
                             Text {
-                                text: Quickshell.env("USER") ?? "agustin"
+                                // Nombre mostrado por la cadena del patrón: sin
+                                // configurar nada sale el usuario del sistema, no
+                                // el nombre de quien escribió esto.
+                                text: Theme.pick(Quickshell.env("SHELL_DISPLAY_NAME"),
+                                                 Settings.str("displayName"),
+                                                 Quickshell.env("USER") ?? "",
+                                                 "")
                                 color: Theme.text
                                 font.family: Theme.font
                                 font.pixelSize: 18

@@ -16,5 +16,9 @@
     "systemctlCommand": null,
     "bluetoothCommand": null,
     "notifyCommand": null,
-    "updateCheck": null
+    "updateCheck": null,
+    "displayName": null,
+    "locale": null,
+    "fontFamily": null,
+    "monoFamily": null
 }

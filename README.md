@@ -159,6 +159,20 @@ clave, el default es `true`. Un tag con sufijo (`v0.2.0-rc1`) se publica como
 prerelease y nunca se ofrece como actualización, y el link de descarga sólo se
 abre si es una URL de este repositorio.
 
+## Identidad
+
+El nombre que muestra el dashboard, el locale del calendario y las tipografías
+salen de la cadena del patrón: **entorno → `shell.json` → valor del sistema**.
+Sin configurar nada el resultado es el de siempre: el usuario del sistema, el
+locale del sistema y las dos Nerd Fonts por defecto.
+
+| Qué | Entorno | `shell.json` | Default |
+| --- | --- | --- | --- |
+| Nombre mostrado | `SHELL_DISPLAY_NAME` | `displayName` | `$USER` |
+| Locale del calendario | `SHELL_LOCALE` | `locale` | locale del sistema |
+| Tipografía | `SHELL_FONT` | `fontFamily` | `Hack Nerd Font` |
+| Tipografía mono | `SHELL_MONO_FONT` | `monoFamily` | `CaskaydiaMono Nerd Font` |
+
 ## Theming MoonArch
 
 `Services/Theme.qml` deriva tokens desde
