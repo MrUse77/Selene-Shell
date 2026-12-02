@@ -13,3 +13,4 @@ singleton Updates Updates.qml
 singleton ShellState ShellState.qml
 singleton OverlayCoordinator OverlayCoordinator.qml
 singleton UpdateCheck UpdateCheck.qml
+singleton UpdatesConsole UpdatesConsole.qml

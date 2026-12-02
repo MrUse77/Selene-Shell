@@ -6,7 +6,10 @@ import "../../Components"
 BarWidget {
     id: root
 
+    property var screen
+
     hoverable: true
+    active: UpdatesConsole.running || (ShellState.updatesConsoleOpen && ShellState.updatesConsoleScreen === (root.screen?.name ?? ""))
 
     visible: Updates.count > 0
     height: 32
@@ -37,8 +40,12 @@ BarWidget {
     MouseArea {
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
-        // Detached: es una terminal interactiva y abortar un update a mitad de
-        // camino es el daño; debe sobrevivir un reload del shell (#25, D2).
-        onClicked: Commands.launchDetached(Commands.argv(Commands.updates, []), "Selene updates failed")
+        // La consola propia reemplaza la terminal externa (#37). Al cerrar se
+        // limpia el resultado; una ejecución activa conserva el log hasta salir.
+        onClicked: {
+            const centerX = row.mapToItem(null, row.width / 2, 0).x + Geometry.barMarginSide;
+            const open = ShellState.toggleUpdatesConsole(root.screen?.name ?? "", centerX);
+            if (open) UpdatesConsole.start();
+        }
     }
 }

@@ -108,6 +108,23 @@ lanzador, notificaciones, OSD, menú de sesión y dashboard salen de este proces
 y el stack que cumplía esos roles antes —Waybar, Rofi, Eww y Dunst— ya no está
 en el repositorio de dotfiles.
 
+## Actualizaciones
+
+El contador de la barra abre una consola propia, sin terminal externa. Ejecuta
+`paru -Syu --noconfirm --sudo pkexec` por defecto, muestra stdout/stderr en vivo,
+informa el código
+de salida y permite cancelar el proceso. **`--noconfirm` no pide confirmación
+antes de instalar las actualizaciones.** Se puede reemplazar el comando con
+`SHELL_UPDATES_COMMAND` o la clave `updatesCommand` de `shell.json`.
+
+Los pasos privilegiados usan `pkexec`: el agente de polkit del sistema pide la
+contraseña y Selene no la lee ni la almacena. Hace falta un agente de polkit
+activo en la sesión.
+
+El historial se limpia al cerrar; si el proceso sigue corriendo, se conserva
+sólo hasta que termina. La consola no es una terminal interactiva y no escribe
+en stdin.
+
 ## Theming MoonArch
 
 `Services/Theme.qml` deriva tokens desde

@@ -22,6 +22,11 @@ Item {
     // centra ahí en vez de alinearse a un borde.
     property real audioPickerCenterX: 0
 
+    // Consola de actualizaciones por barra
+    property bool updatesConsoleOpen: false
+    property string updatesConsoleScreen: ""
+    property real updatesConsoleCenterX: 0
+
     // Notificaciones
     property bool dnd: false
     property int unread: 0
@@ -55,6 +60,17 @@ Item {
             audioPickerCenterX = centerX ?? 0;
             audioPickerOpen = true;
         }
+    }
+
+    function toggleUpdatesConsole(screenName, centerX) {
+        if (updatesConsoleOpen && updatesConsoleScreen === screenName) {
+            updatesConsoleOpen = false;
+        } else {
+            updatesConsoleScreen = screenName;
+            updatesConsoleCenterX = centerX ?? 0;
+            updatesConsoleOpen = true;
+        }
+        return updatesConsoleOpen;
     }
 
     function addHistory(appName, summary, body, urgency) {
