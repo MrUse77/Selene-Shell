@@ -19,6 +19,12 @@ PanelWindow {
     property var modelData
     readonly property string screenName: modelData?.name ?? ""
 
+    // Locale del calendario por la cadena del patrón: SHELL_LOCALE → `locale` de
+    // shell.json → el locale del sistema, no uno fijo.
+    readonly property string localeName: Theme.pick(Quickshell.env("SHELL_LOCALE"),
+                                                    Settings.str("locale"),
+                                                    Qt.locale().name)
+
     screen: modelData
     visible: ShellState.calendarOpen && ShellState.calendarScreen === screenName
     anchors {
@@ -131,7 +137,7 @@ PanelWindow {
 
                 month: root.navMonth
                 year: root.navYear
-                locale: Qt.locale("es_AR")
+                locale: Qt.locale(root.localeName)
 
                 delegate: Text {
                     required property var model

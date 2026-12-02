@@ -79,10 +79,10 @@ Item {
         border.color: Theme.alpha(Theme.accent, 0.45)
 
         Behavior on x {
-            NumberAnimation { duration: Anim.normal; easing.bezierCurve: Anim.gentle }
+            NumberAnimation { duration: Anim.normal; easing.bezierCurve: Anim.ease }
         }
         Behavior on width {
-            NumberAnimation { duration: Anim.fast; easing.bezierCurve: Anim.gentle }
+            NumberAnimation { duration: Anim.fast; easing.bezierCurve: Anim.ease }
         }
     }
 
