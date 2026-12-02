@@ -11,16 +11,24 @@ source "$HERE/scripts/prefix.sh"
 
 PREFIX="${SELENE_PREFIX:-${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/selene}"
 DRY_RUN=0
+FORCE=0
+MARKER=".selene-install"
 
 die() { printf 'error: %s\n' "$*" >&2; exit 2; }
 
 for arg in "$@"; do
     case "$arg" in
         --dry-run) DRY_RUN=1 ;;
+        --force) FORCE=1 ;;
         -h|--help)
-            printf 'uso: %s [--dry-run]\n\n' "$(basename "$0")"
+            printf 'uso: %s [--dry-run] [--force]\n\n' "$(basename "$0")"
             printf 'Elimina la instalación de Selene y respeta tus backups: los deja\n'
-            printf 'como están. Prefijo por defecto:\n  %s\n' "$PREFIX"
+            printf 'como están. Sólo borra un árbol que tenga el marcador %s.\n\n' "$MARKER"
+            printf '  --dry-run   informa qué se borraría, sin borrar nada\n'
+            printf '  --force     borra aunque falte el marcador (instalación vieja\n'
+            printf '              o árbol que sabés que es de Selene). No deja respaldo:\n'
+            printf '              es un borrado, no una reinstalación\n\n'
+            printf 'Prefijo por defecto:\n  %s\n' "$PREFIX"
             exit 0
             ;;
         *) printf 'error: argumento desconocido: %s\n' "$arg" >&2; exit 2 ;;
@@ -36,9 +44,20 @@ if [ ! -d "$PREFIX" ]; then
     exit 0
 fi
 
-# No se borra un directorio que no instaló este proyecto.
-if [ ! -f "$PREFIX/shell.qml" ]; then
-    die "no parece una instalación de Selene (falta shell.qml): $PREFIX"
+# No se borra un directorio que no instaló este proyecto. La prueba es el
+# marcador que escribe install.sh: `shell.qml` sola la tiene cualquier cosa.
+if ! is_selene_tree "$PREFIX"; then
+    if [ "$DRY_RUN" = 1 ]; then
+        printf 'aviso: %s no tiene marcador de Selene; sólo se informa\n' "$PREFIX" >&2
+    elif [ "$FORCE" = 1 ]; then
+        printf 'aviso: %s no tiene marcador de Selene; --force: se borra igual\n' "$PREFIX" >&2
+    else
+        die "no parece una instalación de Selene (falta $MARKER): $PREFIX
+  Para ver qué se borraría sin tocar nada:
+    $0 --dry-run
+  Si sabés que ese árbol es de Selene, borralo igual con:
+    $0 --force"
+    fi
 fi
 
 if [ "$DRY_RUN" = 1 ]; then

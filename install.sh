@@ -14,6 +14,8 @@ source "$HERE/scripts/prefix.sh"
 REPO_DIR="$HERE"
 PREFIX="${SELENE_PREFIX:-${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/selene}"
 MIN_QUICKSHELL="0.3.2"
+FORCE=0
+MARKER=".selene-install"
 
 # Lo único que la shell necesita en runtime. Tests, diseño y documentación
 # quedan afuera a propósito: no se instalan en el equipo del usuario.
@@ -22,8 +24,37 @@ RUNTIME_PATHS=(shell.qml Components Modules Services shell.json VERSION)
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 info() { printf '  %s\n' "$*"; }
 
+for arg in "$@"; do
+    case "$arg" in
+        --force) FORCE=1 ;;
+        -h|--help)
+            printf 'uso: %s [--force]\n\n' "$(basename "$0")"
+            printf 'Instala Selene y preserva tu shell.json.\n\n'
+            printf '  --force   reemplaza un prefijo existente aunque no tenga el marcador\n'
+            printf '            de Selene (%s). El árbol anterior se respalda antes.\n\n' "$MARKER"
+            printf 'Prefijo por defecto:\n  %s\n' "$PREFIX"
+            exit 0
+            ;;
+        *) printf 'error: argumento desconocido: %s\n' "$arg" >&2; exit 2 ;;
+    esac
+done
+
 # ---- Prefijo ----
 PREFIX="$(validate_prefix "$PREFIX" "$HOME")" || exit 1
+
+# Un prefijo ocupado sólo se reemplaza si el marcador acredita que es nuestro.
+# `shell.qml` no alcanza: cualquier directorio puede tener uno.
+if [ -e "$PREFIX" ] && ! is_selene_tree "$PREFIX"; then
+    if [ "$FORCE" = 1 ]; then
+        info "prefijo sin marcador; --force: se respalda y se reemplaza"
+    else
+        die "el prefijo existe y no es una instalación de Selene (falta $MARKER): $PREFIX
+  Si es una instalación vieja tuya o un árbol que querés reemplazar:
+    $0 --force
+  Si no querés tocar ese directorio, elegí otro prefijo:
+    SELENE_PREFIX=/otra/ruta $0"
+    fi
+fi
 
 # ---- Requisitos ----
 command -v quickshell >/dev/null 2>&1 \
@@ -44,6 +75,20 @@ done
 printf 'Selene → %s\n' "$PREFIX"
 info "quickshell $version (mínimo $MIN_QUICKSHELL)"
 
+# ---- Exclusión mutua ----
+# Dos instalaciones concurrentes competían por la activación: la que perdía el
+# `mv` final metía su staging DENTRO del árbol de la otra y aun así reportaba
+# éxito. El lock serializa la parte destructiva y la guarda de abajo convierte
+# cualquier carrera restante en un error en vez de un árbol anidado.
+LOCK="${PREFIX}.lock"
+command -v flock >/dev/null 2>&1 || die "hace falta 'flock' (paquete 'util-linux')"
+mkdir -p "$(dirname "$LOCK")"
+exec 9>"$LOCK"
+if ! flock -n 9; then
+    die "ya hay otra instalación de Selene en curso sobre $PREFIX
+  Esperá a que termine y volvé a intentar."
+fi
+
 # ---- Árbol nuevo en staging ----
 # Se arma completo al costado y recién después se activa: si algo falla a mitad
 # de la copia, la instalación que está en uso queda intacta.
@@ -51,7 +96,7 @@ staging="${PREFIX}.new.$$"
 backup=""
 # El trap no sólo limpia: si la activación quedó a mitad de camino y el árbol
 # vivo desapareció, devuelve el backup a su lugar.
-trap 'rm -rf "$staging"; if [ -n "$backup" ] && [ -d "$backup" ] && [ ! -e "$PREFIX" ]; then mv "$backup" "$PREFIX"; fi' EXIT
+trap 'rm -rf "$staging"; if [ -n "$backup" ] && { [ -e "$backup" ] || [ -L "$backup" ]; } && [ ! -e "$PREFIX" ]; then mv "$backup" "$PREFIX"; fi' EXIT
 
 rm -rf "$staging"
 mkdir -p "$staging"
@@ -59,6 +104,14 @@ mkdir -p "$staging"
 for path in "${RUNTIME_PATHS[@]}"; do
     cp -R "$REPO_DIR/$path" "$staging/"
 done
+
+# El marcador es lo que `uninstall.sh` exige antes de borrar y lo que este
+# script exige antes de mover un prefijo existente.
+{
+    printf 'name=selene\n'
+    printf 'version=%s\n' "$(cat "$REPO_DIR/VERSION" 2>/dev/null || printf 'desconocida')"
+    printf 'installed_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'desconocido')"
+} > "$staging/$MARKER"
 
 # `shell.json` es config del usuario: si existe, entra encima del default.
 # `-P` conserva un symlink (dotfiles, stow) en vez de materializarlo.
@@ -68,9 +121,22 @@ if [ -L "$PREFIX/shell.json" ] || [ -f "$PREFIX/shell.json" ]; then
 else
     # Sin árbol vivo (por ejemplo, un SIGKILL a mitad de la activación) la única
     # copia de la config está en el backup más reciente.
-    candidates=("${PREFIX}".bak.*/shell.json)
-    if [ "${#candidates[@]}" -gt 0 ] && [ -e "${candidates[0]}" ]; then
-        config_source="$(printf '%s\n' "${candidates[@]}" | sort | tail -1)"
+    #
+    # "Más reciente" es mtime, no orden alfabético: dentro del mismo segundo el
+    # sufijo del pid rompe el orden por nombre (`.99` ordena después de
+    # `.1234`), y ordenar por nombre restauraba la config más vieja justo
+    # cuando el árbol vivo ya no estaba. Se recorre todo: cortar en el primer
+    # candidato descartaba los demás por un symlink roto en el más viejo.
+    newest=""
+    for candidate in "${PREFIX}".bak.*; do
+        [ -d "$candidate" ] || continue
+        [ -f "$candidate/shell.json" ] || continue
+        if [ -z "$newest" ] || [ "$candidate" -nt "$newest" ]; then
+            newest="$candidate"
+        fi
+    done
+    if [ -n "$newest" ]; then
+        config_source="$newest/shell.json"
     fi
 fi
 
@@ -80,7 +146,11 @@ if [ -n "$config_source" ]; then
 fi
 
 # ---- Activación ----
-if [ -d "$PREFIX" ]; then
+# El prefijo previo puede no ser un directorio: un archivo o un symlink suelto
+# en esa ruta también hay que correrlo antes de poner el árbol nuevo, o el
+# `mv` final falla con un diagnóstico que no es el problema. `-L` cubre el
+# symlink roto, donde `-e` no alcanza.
+if [ -e "$PREFIX" ] || [ -L "$PREFIX" ]; then
     # El pid evita que dos instalaciones concurrentes elijan el mismo backup; el
     # contador cubre dos corridas del mismo proceso dentro del mismo segundo.
     backup_base="${PREFIX}.bak.$(date +%Y%m%d-%H%M%S).$$"
@@ -92,6 +162,11 @@ if [ -d "$PREFIX" ]; then
     done
     mv "$PREFIX" "$backup"
     info "árbol previo movido a $backup"
+fi
+
+if [ -e "$PREFIX" ]; then
+    die "el prefijo reapareció durante la activación: $PREFIX
+  Alguien escribió ahí mientras corría esta instalación. Revisá ese directorio y volvé a intentar."
 fi
 
 mv "$staging" "$PREFIX"

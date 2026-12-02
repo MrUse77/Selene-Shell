@@ -47,3 +47,18 @@ validate_prefix() {
 
     printf '%s\n' "$prefix"
 }
+
+# `is_selene_tree` responde si un directorio es una instalación de Selene.
+#
+# La heurística vieja era "existe shell.qml": un directorio ajeno donde el
+# usuario apunte con SELENE_PREFIX se borraba entero, y un prefijo mal tipeado
+# se movía a un backup. Ahora el árbol lo dice un marcador que escribe el
+# instalador, y `--force` es la salida explícita cuando hace falta operar sobre
+# un prefijo que no lo tiene.
+
+is_selene_tree() {
+    local dir="$1"
+
+    [ -f "$dir/.selene-install" ] || return 1
+    grep -qx 'name=selene' "$dir/.selene-install" 2>/dev/null
+}

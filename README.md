@@ -28,12 +28,23 @@ Instala el árbol de runtime como configuración de Quickshell en
 **Preserva `shell.json`**: una reinstalación reemplaza código, nunca tus
 preferencias. El árbol anterior queda completo en `selene.bak.<fecha>.<pid>/`
 (con sufijo `-1`, `-2`… si el mismo proceso instaló dos veces en el mismo
-segundo).
+segundo). Si el árbol vivo desapareció a mitad de una activación, la config se
+recupera del backup más reciente por fecha, no del que ordena último por nombre.
+
+**Identifica la instalación con un marcador**: además del árbol, deja
+`.selene-install` (nombre, versión y fecha) en el prefijo. Ese archivo es lo que
+el instalador exige antes de mover un prefijo existente y lo que el
+desinstalador exige antes de borrar: ninguno de los dos actúa sobre un
+directorio que no lo tenga, aunque adentro haya un `shell.qml`. Para reemplazar
+un árbol anterior a ese marcador hay que pasar `--force`, y se respalda igual.
+
+Dos instalaciones simultáneas no se pisan: la segunda sale con un error que
+nombra la instalación en curso (`flock` sobre `selene.lock`).
 
 El destino se puede cambiar con `SELENE_PREFIX=/ruta/absoluta`; el instalador y
 el desinstalador rechazan rutas relativas, `$HOME`, `/` y cualquier ruta que
-contenga al `$HOME`, y el desinstalador sólo borra directorios que parezcan una
-instalación de Selene.
+contenga al `$HOME`, y el desinstalador sólo borra un directorio que tenga el
+marcador de Selene.
 
 Después, para arrancarla:
 
@@ -52,7 +63,11 @@ exec-once = qs -c selene
 ```bash
 ./uninstall.sh --dry-run   # muestra qué eliminaría
 ./uninstall.sh             # elimina el árbol, conserva los backups
+./uninstall.sh --force     # borra aunque falte el marcador (instalación vieja)
 ```
+
+`--force` es un borrado, no una reinstalación: no deja respaldo del árbol que
+elimina. Si querés conservarlo, movelo vos antes.
 
 No mata el proceso de la shell ni toca tu config de Hyprland, a propósito.
 

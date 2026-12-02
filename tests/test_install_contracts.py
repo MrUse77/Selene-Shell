@@ -13,11 +13,13 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 INSTALL = ROOT / "install.sh"
 UNINSTALL = ROOT / "uninstall.sh"
+MARKER = ".selene-install"
 
 
 class InstallerContracts(unittest.TestCase):
@@ -63,6 +65,12 @@ class InstallerContracts(unittest.TestCase):
         )
         stub.chmod(0o755)
         return counter
+
+    def stall_copy(self, delay: float = 1.0) -> None:
+        """`cp` lento para que dos instalaciones se solapen de verdad."""
+        stub = self.bin / "cp"
+        stub.write_text(f'#!/bin/sh\nsleep {delay}\nexec /bin/cp "$@"\n', encoding="utf-8")
+        stub.chmod(0o755)
 
     def run_script(self, script: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -236,6 +244,167 @@ class InstallerContracts(unittest.TestCase):
         result = self.run_script(UNINSTALL)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("No hay nada instalado", result.stdout)
+
+    # ---- Marcador de instalación (#40) ----
+
+    def test_install_writes_the_install_marker(self) -> None:
+        result = self.run_script(INSTALL)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        marker = self.prefix / MARKER
+        self.assertTrue(marker.is_file(), "la instalación debe dejar su marcador")
+        content = marker.read_text(encoding="utf-8")
+        version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        self.assertIn("name=selene", content)
+        self.assertIn(f"version={version}", content)
+
+    def test_uninstall_refuses_a_foreign_directory_that_looks_like_ours(self) -> None:
+        foreign = self.home / "ajeno"
+        foreign.mkdir()
+        (foreign / "shell.qml").write_text("// no es nuestro\n", encoding="utf-8")
+        (foreign / "tesis.txt").write_text("no tocar\n", encoding="utf-8")
+
+        result = self.run_script(UNINSTALL, env={"SELENE_PREFIX": str(foreign)})
+
+        self.assertNotEqual(result.returncode, 0, "un shell.qml suelto no acredita la instalación")
+        self.assertIn("--force", result.stderr, "el rechazo debe nombrar su salida ejecutable")
+        self.assertTrue((foreign / "shell.qml").exists(), "no debe borrar un directorio ajeno")
+        self.assertTrue((foreign / "tesis.txt").exists())
+
+    def test_uninstall_force_removes_a_prefix_without_marker(self) -> None:
+        foreign = self.home / "ajeno"
+        foreign.mkdir()
+        (foreign / "shell.qml").write_text("// no es nuestro\n", encoding="utf-8")
+
+        result = self.run_script(UNINSTALL, "--force", env={"SELENE_PREFIX": str(foreign)})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(foreign.exists(), "--force es la salida y tiene que funcionar")
+
+    def test_install_refuses_to_replace_a_prefix_without_marker(self) -> None:
+        foreign = self.home / "ocupado"
+        foreign.mkdir()
+        (foreign / "shell.qml").write_text("// ajeno\n", encoding="utf-8")
+        (foreign / "notas.txt").write_text("no tocar\n", encoding="utf-8")
+
+        result = self.run_script(INSTALL, env={"SELENE_PREFIX": str(foreign)})
+
+        self.assertNotEqual(result.returncode, 0, "no puede apropiarse de un prefijo ajeno")
+        self.assertIn("--force", result.stderr, "el rechazo debe nombrar su salida ejecutable")
+        self.assertTrue((foreign / "notas.txt").exists(), "no debe mover un prefijo ajeno")
+        self.assertEqual(list(foreign.parent.glob("ocupado.bak.*")), [],
+                         "no debe respaldar un árbol ajeno")
+
+    def test_install_force_replaces_a_prefix_without_marker(self) -> None:
+        foreign = self.home / "ocupado"
+        foreign.mkdir()
+        (foreign / "shell.qml").write_text("// ajeno\n", encoding="utf-8")
+
+        result = self.run_script(INSTALL, "--force", env={"SELENE_PREFIX": str(foreign)})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((foreign / MARKER).is_file())
+        self.assertTrue((foreign / "Modules").is_dir())
+        self.assertEqual(len(list(foreign.parent.glob("ocupado.bak.*"))), 1,
+                         "el árbol anterior no puede perderse")
+
+    def test_install_refuses_a_prefix_that_is_a_regular_file(self) -> None:
+        occupied = self.home / "ocupado"
+        occupied.write_text("archivo suelto\n", encoding="utf-8")
+
+        result = self.run_script(INSTALL, env={"SELENE_PREFIX": str(occupied)})
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--force", result.stderr, "el rechazo debe nombrar su salida ejecutable")
+        self.assertTrue(occupied.is_file(), "no debe tocar un archivo ajeno")
+
+    def test_install_force_replaces_a_prefix_that_is_a_regular_file(self) -> None:
+        occupied = self.home / "ocupado"
+        occupied.write_text("archivo suelto\n", encoding="utf-8")
+
+        result = self.run_script(INSTALL, "--force", env={"SELENE_PREFIX": str(occupied)})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((occupied / MARKER).is_file(), "el prefijo tiene que quedar como árbol")
+        self.assertEqual(len(list(occupied.parent.glob("ocupado.bak.*"))), 1,
+                         "un archivo previo no puede desaparecer sin respaldo")
+
+    # ---- Recuperación del backup de config (#41) ----
+
+    def make_backup(self, suffix: str, config: str | None, age: float,
+                    broken_link: bool = False) -> Path:
+        """Backup sintético con nombre y antigüedad controlados por separado."""
+        backup = self.prefix.parent / f"selene.bak.20240101-000000.{suffix}"
+        backup.mkdir(parents=True, exist_ok=True)
+        config_path = backup / "shell.json"
+        if broken_link:
+            config_path.symlink_to(self.home / "no-existe.json")
+        elif config is not None:
+            config_path.write_text(config, encoding="utf-8")
+        stamp = time.time() - age
+        os.utime(backup, (stamp, stamp))
+        return backup
+
+    def test_recovery_picks_the_newest_backup_by_mtime_not_by_name(self) -> None:
+        # `.1234` es más nuevo pero ordena antes que `.99` en orden alfabético.
+        self.make_backup("1234", '{"themeCommand": "nuevo"}\n', age=10)
+        self.make_backup("99", '{"themeCommand": "viejo"}\n', age=600)
+        self.assertFalse(self.prefix.exists())
+
+        result = self.run_script(INSTALL)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.prefix / "shell.json").read_text(encoding="utf-8"),
+                         '{"themeCommand": "nuevo"}\n',
+                         "hay que recuperar el backup más reciente por creación")
+
+    def test_recovery_skips_a_broken_symlink_in_an_older_backup(self) -> None:
+        self.make_backup("1234", None, age=600, broken_link=True)
+        self.make_backup("99", '{"themeCommand": "recuperable"}\n', age=10)
+        self.assertFalse(self.prefix.exists())
+
+        result = self.run_script(INSTALL)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.prefix / "shell.json").read_text(encoding="utf-8"),
+                         '{"themeCommand": "recuperable"}\n',
+                         "un symlink roto en un backup viejo no puede descartar los demás")
+
+    # ---- Activación concurrente (#42) ----
+
+    def test_install_fails_fast_when_another_install_holds_the_lock(self) -> None:
+        self.prefix.parent.mkdir(parents=True)
+        lock = self.prefix.parent / "selene.lock"
+        holder = subprocess.Popen(["flock", str(lock), "sleep", "10"])
+        self.addCleanup(holder.kill)
+        try:
+            time.sleep(0.5)
+            result = self.run_script(INSTALL)
+        finally:
+            holder.kill()
+            holder.wait(timeout=10)
+
+        self.assertNotEqual(result.returncode, 0, "una instalación en curso debe abortar la otra")
+        self.assertIn("en curso", result.stderr, "el error tiene que decir qué está pasando")
+        self.assertEqual(list(self.prefix.parent.glob("selene.new.*")), [],
+                         "no puede quedar staging")
+
+    def test_two_concurrent_installs_do_not_nest_the_tree(self) -> None:
+        self.stall_copy()
+        runs = [
+            subprocess.Popen(["bash", str(INSTALL)], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, env=self.env)
+            for _ in range(2)
+        ]
+        for run in runs:
+            run.communicate(timeout=120)
+
+        codes = [run.returncode for run in runs]
+        self.assertEqual(codes.count(0), 1, f"exactamente una instalación debe ganar: {codes}")
+        self.assertFalse((self.prefix / "selene").exists(),
+                         "el staging se anidó dentro del prefijo")
+        self.assertEqual(list(self.prefix.parent.glob("selene.new.*")), [],
+                         "quedó un staging huérfano")
 
 
 if __name__ == "__main__":
