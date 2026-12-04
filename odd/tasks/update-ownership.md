@@ -100,6 +100,44 @@ S8. **Documentado.** README con el contrato entre repos: `updateOwner`,
 S9. **Sin cambio para nadie.** El default `self` es el comportamiento actual:
     nadie que no configure nada ve una diferencia.
 
+## Rework tras la verificación independiente
+
+S10. **El portón falla cerrado.** `shell.json` ausente → `self` (estado válido). Pero
+     si el archivo existe y no se puede leer, o si `updateOwner` no es exactamente
+     `self` o `edition`, es un error de configuración: exit `2`, sin red y sin
+     tocar el prefijo. Un typo no puede habilitar actualizaciones en silencio. El
+     parseo tiene que tolerar JSON formateado en varias líneas —valor en línea
+     aparte del nombre— porque hoy un `sed` línea por línea lo lee como ausente.
+
+S11. **Sin redirecciones y sin userinfo.** Las descargas usan
+     `curl --proto '=https' --max-redirs 0` con tope de tamaño. Una URL con
+     userinfo (`@` antes del host) se rechaza: `https://github.com@evil.tld/...`
+     se lee como GitHub y conecta a otro lado. La URL del tarball se valida contra
+     una expectativa construida de forma independiente y se descarga sin seguir
+     redirects, así el chequeo no puede ser tautológico.
+
+S12. **La extracción no sale del temporal.** Antes de extraer, listar el archivo y
+     abortar si algún miembro es absoluto o contiene `..`. Extraer con
+     `--no-same-owner --no-same-permissions`. El árbol detectado no puede ser un
+     symlink, y su ruta real tiene que quedar bajo el temporal: hoy `[ -d ]` sigue
+     un symlink absoluto y termina ejecutando un `install.sh` que no estaba en el
+     tarball.
+
+S13. **El éxito se prueba, no se asume.** Después de que `install.sh` sale 0, releer
+     `$PREFIX/VERSION` y exigir que sea el tag aplicado. Si no coincide, exit `8`
+     con un mensaje que diga qué quedó instalado. Hoy imprime «Listo: Selene
+     actualizada» con el exit 0 del hijo como única evidencia.
+
+S14. **rc → final sí actualiza.** Instalada `X.Y.Z-sufijo` con publicado `X.Y.Z`
+     estable: hay versión nueva (exit `5` en check, `--apply` procede). Hoy la
+     terna se compara sin el sufijo y el estable nunca reemplaza a su propio rc.
+
+S15. **Los tests no pueden ser garantías falsas.** El caso «edition no sale a la
+     red» apunta al servidor del harness y prueba cero hits —hoy apunta a una URL
+     inválida y su «sin red» no puede observar nada—; las claves de `shell.json`
+     se exigen presentes, no `None` por ausencia; y el camino de exit `8` se
+     ejercita.
+
 ## Tasks
 
 - T1 — `update.sh` con la cadena de política, los dos dueños, los dos modos y
@@ -108,6 +146,10 @@ S9. **Sin cambio para nadie.** El default `self` es el comportamiento actual:
   sandbox con servidor falso.
 - T3 — `shell.json` con `updateOwner` y `updateUrl` en `null`.
 - T4 — README: la sección del contrato entre repos.
+- T5 — S10: portón que falla cerrado y parseo que tolera JSON multilínea.
+- T6 — S11/S12: sin redirects ni userinfo; extracción acotada y árbol bajo el temporal.
+- T7 — S13/S14: éxito verificado por relectura; rc → final actualiza.
+- T8 — S15: convertir las tres garantías falsas en pruebas de comportamiento.
 
 ## Log
 
@@ -133,3 +175,11 @@ S9. **Sin cambio para nadie.** El default `self` es el comportamiento actual:
   `--apply` compara contra la instalada con la misma comparación de `--check` y
   **no degrada nunca** — instalada igual al último release, exit `0` sin
   descargar; instalada adelante, exit `9` con el prefijo intacto.
+- L8: review nativo (`review-c8181db1830fd1fe`) encontró 1 CRITICAL (rc → final nunca
+  actualiza) y el verificador independiente encontró tres defectos más que el
+  review no corroboró: el portón de dueñez falla abierto con JSON multilínea o
+  archivo ilegible, la verificación de la URL del tarball es tautológica y `curl -L`
+  sigue redirects entre hosts, y la detección del árbol sigue un symlink absoluto
+  fuera del temporal ejecutando un `install.sh` ajeno. Además el mensaje de éxito
+  miente. La lineage se abandonó por disposición del operador y se abre un review
+  nuevo sobre el candidato corregido.
