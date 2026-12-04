@@ -52,6 +52,26 @@ marker_value() {
         fi
     done < "$2"
 }
+
+# Dueño declarado en el marcador: deja OWNER (vacío si la clave no está).
+# Falla cerrado (F1/F3): clave duplicada, o una línea que contenga "owner" y
+# un "=" sin parsear como owner=<valor> (vacía, con espacios, con otra caja o
+# con la clave disfrazada). Una declaración corrupta no autoriza a nadie.
+marker_owner() {
+    [ -r "$1" ] || die "no se pudo leer el marcador $1; sin declaración de dueño confiable no se consulta"
+    hits=0; owner=""
+    while IFS= read -r line || [ -n "$line" ]; do
+        lower="$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')"
+        case "$lower" in *"owner"*=*) ;; *) continue ;; esac
+        case "$line" in
+            owner=?*) hits=$((hits + 1)); owner="${line#*=}" ;;
+            *) die "el marcador $1 tiene una línea de dueño mal formada: $line" ;;
+        esac
+    done < "$1"
+    [ "$hits" -le 1 ] || die "el marcador $1 declara owner más de una vez: reescribí la línea, no la agregues"
+    OWNER="$owner"
+}
+
 # Valor presente ≠ exactamente self/edition: error de configuración (exit 2,
 # sin red); un typo no habilita actualizaciones. Sin marcador, edición (S23);
 # marcador sin owner, self (S24). Con edition la negación es previa: sin red.
@@ -62,10 +82,13 @@ check_owner() {
         printf 'Selene: sin %s no se sabe quién manda; se lo trata como de la edición.\n' "$MARKER"
         printf 'La salida es reinstalar con install.sh, que deja el marcador.\n'
         exit 3
-    elif ! [ -r "$PREFIX/$MARKER" ]; then
-        die "no se pudo leer $PREFIX/$MARKER: sin declaración de dueño no se consulta"
+    elif ! [ -f "$PREFIX/$MARKER" ]; then
+        # F2: un marcador que existe y no es archivo regular (directorio, FIFO,
+        # symlink a /dev/null) no es "sin dueño": es un marcador roto.
+        die "el marcador $PREFIX/$MARKER existe pero no es un archivo regular legible"
     else
-        owner="$(marker_value owner "$PREFIX/$MARKER")" || die "no se pudo leer $PREFIX/$MARKER"
+        marker_owner "$PREFIX/$MARKER"
+        owner="$OWNER"
     fi
     [ -n "$owner" ] || owner="self"   # marcador sin owner: marcador viejo, es self
     case "$owner" in

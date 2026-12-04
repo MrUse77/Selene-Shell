@@ -24,18 +24,23 @@ RUNTIME_PATHS=(shell.qml Components Modules Services shell.json VERSION)
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 info() { printf '  %s\n' "$*"; }
 
-# El marcador se parte por "=" con read -r, sin regex: `name=selene` responde
-# si el árbol es de Selene (adoptabilidad) y `owner=` declara quién manda
-# (`self`/`edition`; su ausencia es un marcador viejo y queda en self).
-marker_value() {
-    [ -r "$2" ] || return 1
+# El dueño declarado en el marcador, partido con read -r y sin regex. Una
+# declaración corrupta —clave owner duplicada, o una línea que contenga
+# "owner" y un "=" sin parsear como owner=<valor> (vacía, con espacios, con
+# otra caja o con la clave disfrazada)— no autoriza a nadie: se niega
+# siempre, incluso con --force (F1/F3).
+marker_owner() {
+    hits=0; owner=""
     while IFS= read -r line || [ -n "$line" ]; do
-        key="${line%%=*}"; value="${line#*=}"
-        if [ "$line" != "$key" ] && [ "$key" = "$1" ]; then
-            printf '%s\n' "$value"
-            return 0
-        fi
-    done < "$2"
+        lower="$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')"
+        case "$lower" in *"owner"*=*) ;; *) continue ;; esac
+        case "$line" in
+            owner=?*) hits=$((hits + 1)); owner="${line#*=}" ;;
+            *) die "el marcador $1 tiene una línea de dueño mal formada: $line" ;;
+        esac
+    done < "$1"
+    [ "$hits" -le 1 ] || die "el marcador $1 declara owner más de una vez: reescribí la línea, no la agregues"
+    OWNER="$owner"
 }
 
 for arg in "$@"; do
@@ -77,14 +82,14 @@ fi
 # la edición. Nuestro instalador no lo adopta, igual que ante la ausencia del
 # marcador. Un marcador sin clave owner es viejo: lo escribió este script.
 if { [ -e "$PREFIX" ] || [ -L "$PREFIX" ]; } && is_selene_tree "$PREFIX"; then
-    owner="$(marker_value owner "$PREFIX/$MARKER" || true)"
-    case "$owner" in
+    marker_owner "$PREFIX/$MARKER"
+    case "$OWNER" in
         ""|self) ;;
         *)
             if [ "$FORCE" = 1 ]; then
-                info "el marcador declara owner=$owner; --force: se respalda y se reemplaza"
+                info "el marcador declara owner=$OWNER; --force: se respalda y se reemplaza"
             else
-                die "el árbol pertenece a la edición (owner=$owner): no se adopta: $PREFIX
+                die "el árbol pertenece a la edición (owner=$OWNER): no se adopta: $PREFIX
   Si igual querés reemplazarlo:
     SELENE_PREFIX=\"$PREFIX\" $0 --force"
             fi

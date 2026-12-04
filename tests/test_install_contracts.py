@@ -16,6 +16,15 @@ import tempfile
 import time
 import unittest
 
+
+def read_marker_owner(path: Path) -> str | None:
+    """Parseo real del marcador: valor de la línea `owner=` o None. Rechaza
+    duplicados y no acepta llaves disfrazadas (`xowner=self`)."""
+    hits = [ln.split("=", 1)[1] for ln in path.read_text(encoding="utf-8").splitlines()
+            if ln.lower().startswith("owner=")]
+    assert len(hits) <= 1, f"marcador con owner duplicado: {hits}"
+    return hits[0] if hits else None
+
 ROOT = Path(__file__).resolve().parent.parent
 INSTALL = ROOT / "install.sh"
 UNINSTALL = ROOT / "uninstall.sh"
@@ -329,8 +338,8 @@ class InstallerContracts(unittest.TestCase):
         self.assertIn(f"version={version}", content)
         # Fase 2 (S24): un árbol que instalamos nosotros es nuestro; el
         # instalador declara quién manda en el marcador que ya genera.
-        self.assertIn("owner=self", content,
-                      "la instalación desde cero declara owner=self")
+        self.assertEqual(read_marker_owner(marker), "self",
+                         "la instalación desde cero declara owner=self")
 
     # ---- Fase 2: dos claves, dos preguntas (S22-S24) ----
 
@@ -373,7 +382,7 @@ class InstallerContracts(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertGreaterEqual(len(list(self.prefix.parent.glob("selene.bak.*"))), 1,
                                 "el árbol previo tiene que quedar respaldado")
-        self.assertIn("owner=self", (self.prefix / MARKER).read_text(encoding="utf-8"))
+        self.assertEqual(read_marker_owner(self.prefix / MARKER), "self")
 
     def test_fase2_a_self_marker_is_adoptable(self) -> None:
         self.write_marker("self")
@@ -396,8 +405,51 @@ class InstallerContracts(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(config.read_text(encoding="utf-8"), '{"themeCommand": "viejo"}\n')
-        self.assertIn("owner=self", (self.prefix / MARKER).read_text(encoding="utf-8"),
-                      "la reinstalación declara quién manda")
+        self.assertEqual(read_marker_owner(self.prefix / MARKER), "self",
+                         "la reinstalación declara quién manda")
+
+    # ---- Una declaración corrupta no autoriza a nadie (F1/F3) ----
+
+    def test_f1_a_duplicated_owner_marker_is_not_adoptable(self) -> None:
+        """Clave owner duplicada —con el mismo valor o distinto, en cualquier
+        orden— es una declaración corrupta: se niega, y ni siquiera con
+        --force, porque una declaración rota no se puede interpretar."""
+        for lines in (["owner=self", "owner=edition"], ["owner=edition", "owner=self"],
+                      ["owner=self", "owner=self"]):
+            with self.subTest(lines=lines):
+                self.write_marker(None)
+                marker = self.prefix / MARKER
+                marker.write_text("name=selene\nversion=0.1.0\n"
+                                  + "".join(l + "\n" for l in lines), encoding="utf-8")
+                (self.prefix / "notas.txt").write_text("no tocar\n", encoding="utf-8")
+
+                result = self.run_script(INSTALL)
+                self.assertNotEqual(result.returncode, 0, f"{lines} no se adopta")
+                self.assertIn("más de una vez", result.stderr)
+                self.assertIn("reescribí", result.stderr)
+                self.assertTrue((self.prefix / "notas.txt").exists(),
+                                "un marcador corrupto no se toca")
+
+                forced = self.run_script(INSTALL, "--force")
+                self.assertNotEqual(forced.returncode, 0,
+                                    "un marcador corrupto no se adopta ni forzado")
+                self.assertTrue((self.prefix / "notas.txt").exists(),
+                                "el árbol queda intacto")
+
+    def test_f3_a_malformed_owner_line_is_not_adoptable(self) -> None:
+        """Una línea que contenga owner y un "=" sin parsear como
+        owner=<valor> es un marcador roto, no un árbol sin dueño."""
+        for line in ("owner=", "owner =edition", "OWNER=edition"):
+            with self.subTest(line=line):
+                self.write_marker(None)
+                (self.prefix / MARKER).write_text(
+                    f"name=selene\nversion=0.1.0\n{line}\n", encoding="utf-8")
+                (self.prefix / "notas.txt").write_text("no tocar\n", encoding="utf-8")
+
+                result = self.run_script(INSTALL)
+                self.assertNotEqual(result.returncode, 0, f"{line!r} no se adopta")
+                self.assertTrue((self.prefix / "notas.txt").exists(),
+                                "un marcador corrupto no se toca")
 
     def test_uninstall_refuses_a_foreign_directory_that_looks_like_ours(self) -> None:
         foreign = self.home / "ajeno"

@@ -12,7 +12,9 @@ S1. **El artefacto.** `update.sh` en la raíz del repo, ejecutable, al lado de
     de una actualización de la shell; cualquier cosa que reemplace el árbol pasa
     por acá.
 
-S2. **La clave.** `shell.json` admite `updateOwner` con valores `self` y
+S2. **La clave.** `[supersede: S17 (Fase 1) reemplaza esta cadena —
+    `updateOwner` ya no existe en `shell.json`; el dueño sale del entorno o del
+    marcador.]` `shell.json` admite `updateOwner` con valores `self` y
     `edition`. **Ausente = `self`.** Cadena de resolución igual que el resto del
     repo: `SHELL_UPDATE_OWNER` (entorno) → `shell.json.updateOwner` → `self`. Un
     valor desconocido se trata como el default y se dice, no se adivina.
@@ -92,10 +94,12 @@ S7. **Verificable sin la máquina objetivo.** Contratos Python que afirman la
     inválida, prefijo sin versión, descarga fallida y `VERSION` del tarball
     que no coincide.
 
-S8. **Documentado.** README con el contrato entre repos: `updateOwner`,
-    `updateUrl`, `.selene-install` como declaración de dueñez, `VERSION` como
-    fuente de verdad por release, y que esta rama **no se integra** hasta que
-    se decida.
+S8. **Documentado.** `[supersede: S17 (Fase 1) reemplaza las claves de esta
+    spec — `updateOwner` y `updateUrl` ya no existen; el README documenta el
+    contrato con el marcador y el entorno.]` README con el contrato entre
+    repos: `updateOwner`, `updateUrl`, `.selene-install` como declaración de
+    dueñez, `VERSION` como fuente de verdad por release, y que esta rama **no
+    se integra** hasta que se decida.
 
 S9. **Sin cambio para nadie.** El default `self` es el comportamiento actual:
     nadie que no configure nada ve una diferencia.
@@ -183,6 +187,13 @@ S15. **Los tests no pueden ser garantías falsas.** El caso «edition no sale a 
   fuera del temporal ejecutando un `install.sh` ajeno. Además el mensaje de éxito
   miente. La lineage se abandonó por disposición del operador y se abre un review
   nuevo sobre el candidato corregido.
+- L9: el verificador independiente de la Fase 2 encontró la vía de escape: con
+  la clave `owner` duplicada en el marcador ganaba la primera línea y el
+  archivo que declara «no me toques» volvía a autorizar que lo toquen. Falla
+  cerrado en las dos puertas: clave duplicada, línea de dueño mal formada y
+  marcador que no sea archivo regular son error de configuración (exit 2 en
+  update, negativa incluso con `--force` en install), y el README dice
+  explícitamente «reescribí la línea, no la agregues».
 
 ## Fase 1: el artefacto se achica (supersede S4 y S10-S15)
 

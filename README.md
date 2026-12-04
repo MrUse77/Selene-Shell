@@ -192,6 +192,25 @@ escribe `owner=self` al instalar, de modo que un árbol instalado por nosotros
 queda actualizable; ante `owner=edition` el instalador se niega igual que
 ante la ausencia del marcador (con `--force` respalda y reemplaza).
 
+**Reescribí la línea, no la agregues.** Si el marcador declara `owner=` más
+de una vez —para cambiar de `self` a `edition`, editá la línea existente; un
+`echo owner=edition >> .selene-install` deja dos claves y gana la primera, o
+sea que el árbol seguiría siendo tuyo para las dos puertas. Una declaración
+corrupta no autoriza a nadie: `update.sh` termina con
+
+```text
+error: el marcador … declara owner más de una vez: reescribí la línea, no la agregues
+```
+
+y `install.sh` se niega con ese mismo diagnóstico **incluso con `--force`**
+(una declaración rota no se puede interpretar; si el árbol es tuyo, arreglá
+el marcador o reemplazalo a mano). Lo mismo vale para un marcador que exista
+pero no sea un archivo regular (un directorio, un FIFO, un symlink a
+`/dev/null`): no es «sin dueño», es un marcador roto, y las dos puertas lo
+rechazan; y para una línea que contenga `owner` y un `=` sin parsear como
+`owner=<valor>` (`owner=` vacía, `owner =edition` con espacio, `OWNER=` en
+mayúsculas, `xowner=` disfrazada): error, no silencio.
+
 Un valor presente que no sea exactamente `self` o `edition` —venga del
 entorno o del marcador— es un error de configuración (exit `2`, sin red y sin
 tocar el prefijo): un typo no habilita actualizaciones en silencio.

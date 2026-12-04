@@ -44,6 +44,15 @@ def read(rel: str) -> str:
     return (ROOT / rel).read_text(encoding="utf-8")
 
 
+def read_marker_owner(path: Path) -> str | None:
+    """Parseo real del marcador: valor de la línea `owner=` o None. Rechaza
+    duplicados y no acepta llaves disfrazadas (`xowner=self`)."""
+    hits = [ln.split("=", 1)[1] for ln in path.read_text(encoding="utf-8").splitlines()
+            if ln.lower().startswith("owner=")]
+    assert len(hits) <= 1, f"marcador con owner duplicado: {hits}"
+    return hits[0] if hits else None
+
+
 class TheArtifact(unittest.TestCase):
     """Contratos estructurales: qué es el script y qué no se le permite hacer."""
 
@@ -75,8 +84,11 @@ class TheArtifact(unittest.TestCase):
 
         # Tampoco se puede tomar la respuesta y pasarla a un shell.
         self.assertNotRegex(source, r"\|\s*(ba)?sh\b")
-        self.assertLessEqual(len(source.splitlines()), 200,
-                             "el artefacto se achicó a propósito: que no vuelva a crecer")
+        # Cota puesta por el propio autor (no por el spec): que el artefacto no
+        # vuelva a crecer sin querer. Las guardas fail-closed de F1-F3 la
+        # subieron de 200 a este tope.
+        self.assertLessEqual(len(source.splitlines()), 240,
+                             "update.sh no tiene que volver a engordar")
 
     def test_s17_the_policy_does_not_live_in_shell_json(self) -> None:
         """El dueño sale del entorno o del marcador, y la URL del entorno o del
@@ -94,7 +106,8 @@ class TheArtifact(unittest.TestCase):
     def test_s8_the_readme_documents_the_contract(self) -> None:
         readme = read("README.md")
         for needle in ("update.sh", "--check", "SHELL_UPDATE_OWNER", "SHELL_UPDATE_URL",
-                       ".selene-install", "VERSION", "edition", "no se integra"):
+                       ".selene-install", "VERSION", "edition", "no se integra",
+                       "reescribí la línea"):
             self.assertIn(needle, readme, f"el README no documenta {needle!r}")
         for removed in ("updateOwner", "updateUrl"):
             self.assertNotIn(removed, readme, f"el README todavía documenta {removed!r}")
@@ -147,6 +160,11 @@ class ReleaseHarness(unittest.TestCase):
         self.prefix.mkdir(parents=True)
         self.bin = self.sandbox / "bin"
         self.bin.mkdir()
+        # F5: el install.sh real exige quickshell en PATH; el stub es el mismo
+        # que usa tests/test_install_contracts.py.
+        stub = self.bin / "quickshell"
+        stub.write_text('#!/bin/sh\necho "Quickshell 0.3.2 (stub)"\n', encoding="utf-8")
+        stub.chmod(0o755)
         self.docroot = self.sandbox / "docroot"
         self.docroot.mkdir()
         self.server = None
@@ -328,9 +346,8 @@ class ReleaseHarness(unittest.TestCase):
             capture_output=True, text=True, env=self.env, timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        marker = (self.prefix / ".selene-install").read_text(encoding="utf-8")
-        self.assertIn("owner=self", marker,
-                      "nuestro instalador declara quién manda en el árbol que instala")
+        self.assertEqual(read_marker_owner(self.prefix / ".selene-install"), "self",
+                         "nuestro instalador declara quién manda en el árbol que instala")
 
         self.start_server()
         self.set_release_tag("v0.1.0")
@@ -563,6 +580,98 @@ class ReleaseHarness(unittest.TestCase):
 
         self.assertEqual(result.returncode, EXIT_OK, result.stderr)
         self.assertIn("al día", result.stdout, "el VERSION del árbol manda sobre el marcador")
+
+    # ---- El marcador falla cerrado en las dos preguntas (F1/F2/F3) ----
+
+    def test_f1_a_duplicated_owner_key_fails_closed(self) -> None:
+        """Clave owner duplicada —con el mismo valor o distinto— es una
+        declaración corrupta: no autoriza a nadie y no sale a la red."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.seed_prefix("0.1.0")
+        marker = self.prefix / ".selene-install"
+
+        for lines in (["owner=self", "owner=edition"], ["owner=edition", "owner=self"],
+                      ["owner=self", "owner=self"]):
+            with self.subTest(lines=lines):
+                marker.write_text("name=selene\nversion=0.1.0\n"
+                                  + "".join(l + "\n" for l in lines), encoding="utf-8")
+                before = self.snapshot(self.prefix)
+                _ReleaseHandler.hits.clear()
+                result = self.run_update(SHELL_UPDATE_URL=self.api_url)
+                self.assertEqual(result.returncode, EXIT_BAD_CONFIG, result.stderr)
+                self.assertIn("más de una vez", result.stderr)
+                self.assertIn("reescribí", result.stderr)
+                self.assertHits([], "una declaración corrupta no sale a la red")
+                self.assertEqual(self.snapshot(self.prefix), before,
+                                 "el portón no toca el prefijo")
+
+    def test_f2_a_marker_that_is_not_a_regular_file_fails_closed(self) -> None:
+        """Marcador que existe pero no es archivo regular (directorio, FIFO,
+        symlink a /dev/null): no es "sin dueño", es un marcador roto. Y las
+        dos puertas coinciden en el veredicto sobre el mismo árbol."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.seed_prefix("0.1.0")
+        marker = self.prefix / ".selene-install"
+
+        for kind in ("directorio", "fifo", "devnull"):
+            with self.subTest(kind=kind):
+                if marker.is_dir():
+                    marker.rmdir()
+                else:
+                    marker.unlink(missing_ok=True)
+                if kind == "directorio":
+                    marker.mkdir()
+                elif kind == "fifo":
+                    os.mkfifo(marker)
+                else:
+                    marker.symlink_to("/dev/null")
+                _ReleaseHandler.hits.clear()
+                result = self.run_update(SHELL_UPDATE_URL=self.api_url)
+                self.assertEqual(result.returncode, EXIT_BAD_CONFIG, result.stderr)
+                self.assertIn("archivo regular", result.stderr)
+                self.assertHits([], "un marcador que no es archivo regular no habilita la consulta")
+
+        result = subprocess.run(["bash", str(INSTALL)], capture_output=True, text=True,
+                                env=self.env, timeout=60)
+        self.assertNotEqual(result.returncode, 0,
+                            "install.sh tampoco adopta ese prefijo: mismo veredicto")
+        self.assertIn("--force", result.stderr)
+        self.assertTrue(marker.is_symlink(), "nada reemplazó el marcador")
+
+    def test_f3_an_owner_line_that_does_not_parse_fails_closed(self) -> None:
+        """Una línea que contenga owner y un "=" pero no parsee como
+        owner=<valor exacto> es error, no silencio: vacía, con espacios,
+        con otra caja o con la clave disfrazada."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.seed_prefix("0.1.0")
+        marker = self.prefix / ".selene-install"
+
+        for line in ("owner=", "owner =edition", "OWNER=edition", "xowner=self",
+                     "owner=self "):
+            with self.subTest(line=line):
+                marker.write_text(f"name=selene\nversion=0.1.0\n{line}\n",
+                                  encoding="utf-8")
+                _ReleaseHandler.hits.clear()
+                result = self.run_update(SHELL_UPDATE_URL=self.api_url)
+                self.assertEqual(result.returncode, EXIT_BAD_CONFIG, result.stderr)
+                self.assertHits([], "una línea de dueño que no parsea no sale a la red")
+
+    # ---- La propiedad "no escribe el prefijo", también en el éxito (F8) ----
+
+    def test_f8_a_successful_check_leaves_the_prefix_byte_identical(self) -> None:
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.seed_prefix("0.1.0")
+        before = self.snapshot(self.prefix)
+
+        result = self.run_update(SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_NEW_VERSION, result.stderr)
+        self.assertEqual(self.snapshot(self.prefix), before,
+                         "un check exitoso tampoco escribe el prefijo")
 
     # ---- Comparación acotada (S19) ----
 
