@@ -227,3 +227,29 @@ S21. **Tests.** Se borran los de `--apply`. Quedan sólo pruebas de comportamien
 - T10 — tests según S21, borrando los del camino eliminado.
 - T11 — README y `shell.json`: el contrato nuevo (marcador + entorno), sin claves
   de política en JSON.
+
+## Fase 2: el marcador declara la dueñez en las dos puertas
+
+S22. **Dos claves, dos preguntas.** `name=selene` responde «¿este árbol es de
+     Selene?» y decide adoptabilidad. `owner=self|edition` responde «¿quién
+     manda?» y decide política. Con `owner=edition`, `install.sh` se niega igual
+     que ante la ausencia del marcador (sin `--force`), y `update.sh` sale `3`.
+
+S23. **Sin marcador = `edition`.** Un prefijo del que no se sabe nada no se
+     actualiza ni se adopta. Es fail-closed y la salida es reinstalar con
+     `install.sh`, que deja el marcador.
+
+S24. **`install.sh` escribe `owner=self`** al instalar desde cero: un árbol que
+     instalamos nosotros es nuestro. Sin esa línea, un árbol recién instalado
+     quedaría tratado como ajeno por la regla de S23. Un marcador viejo, sin
+     clave `owner`, se lee como `self` — lo escribió nuestro instalador; quien
+     quiera bloquear escribe `owner=edition`.
+
+## Tasks
+
+- T12 — `update.sh`: sin marcador → `edition` (hoy cae a `self`); marcador sin
+  `owner` → `self`.
+- T13 — `install.sh`: adoptable sólo con `name=selene` y `owner` ausente o
+  `self`; escribe `owner=self` al instalar.
+- T14 — tests de las dos puertas, con un caso que ate S24: un árbol instalado por
+  `install.sh` tiene que quedar actualizable.
