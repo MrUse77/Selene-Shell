@@ -275,3 +275,59 @@ S24. **`install.sh` escribe `owner=self`** al instalar desde cero: un árbol que
   `self`; escribe `owner=self` al instalar.
 - T14 — tests de las dos puertas, con un caso que ate S24: un árbol instalado por
   `install.sh` tiene que quedar actualizable.
+
+## Fase 3: Selene se actualiza sola
+
+MoonArch sacó el árbol de su payload: ya no hay edición que escriba el prefijo.
+Con un solo dueño, el ciclo completo vuelve a ser nuestro — instalar, actualizar,
+desinstalar — y `owner=edition` queda como un estado que ya nadie produce pero
+que el código conserva por completitud.
+
+S25. **`--apply` vuelve, con la superficie acotada.** `update.sh --apply` descarga el
+     tarball del release y delega la escritura en `install.sh`. Todo lo que hace
+     antes de escribir está especificado en S26-S30, y cada punto existe por un
+     defecto real que ya se reprodujo una vez.
+
+S26. **La política va primero, y sin red.** Dueño `edition` → exit 3 sin consultar
+     nada. Marcador corrupto → exit 2 sin red, con `--apply` o sin él.
+
+S27. **No se degrada ni se reinstala.** Comparar contra la versión instalada antes
+     de descargar: iguales → «ya está al día», exit 0, sin descarga; instalada
+     adelante → exit 9, sin descarga. Sólo si el release es más nuevo se sigue.
+
+S28. **Sin redirects, en las dos descargas.** API y tarball con
+     `--proto '=https' --max-redirs 0` y tope de tamaño; la API además exige
+     estado 200. El host es el declarado; la ruta del tarball sale de una
+     plantilla fija con el tag ya validado, así que no puede escaparse. Eso es lo
+     que se documenta — no una «expectativa independiente», que fue una promesa
+     falsa cuando se implementó comparando la misma expresión dos veces.
+
+S29. **Scratch separado del archivo.** El tarball se extrae en un `mktemp -d` y
+     **los archivos propios del script van en otro** `mktemp -d`. Un miembro del
+     tarball que se llame como un archivo scratch del script produjo una escritura
+     fuera del temporal; separar los directorios elimina la clase.
+
+S30. **La extracción no sale del temporal y no trae links.** Listar el archivo y
+     abortar si hay miembros absolutos, con `..` o **symlinks** (cualquiera, no
+     sólo los que apuntan afuera). Extraer con `--no-same-owner
+     --no-same-permissions`. El árbol detectado tiene que ser un directorio real,
+     no un symlink, y su ruta real tiene que quedar bajo el temporal.
+
+S31. **El tarball tiene que ser el release.** El `VERSION` de adentro tiene que
+     coincidir con el tag o no se instala (exit 7). Es la misma garantía que
+     `release.yml` da al publicar.
+
+S32. **El éxito se prueba.** Después de `install.sh` exit 0, releer
+     `$PREFIX/VERSION` y exigir el tag; si no coincide, exit 8 diciendo qué quedó.
+     El exit 0 del hijo no es evidencia.
+
+S33. **Exit codes:** `0` al día o aplicado · `2` configuración inválida · `3` dueño
+     edición · `4` no se pudo determinar · `5` hay versión nueva (`--check`) · `6`
+     descarga o URL · `7` archivo inválido o `VERSION` que no coincide · `8` falló
+     `install.sh` · `9` instalada adelante.
+
+## Tasks
+
+- T15 — `update.sh --apply` según S25-S33, con el scratch separado y el filtro de symlinks.
+- T16 — tests por comportamiento de cada defecto que ya se reprodujo: redirect con cuerpo, miembro symlink, colisión de nombre scratch, `VERSION` que no coincide, `install.sh` que miente, y degradación.
+- T17 — README: el ciclo completo, y que `--check` sigue siendo el default.
