@@ -207,10 +207,12 @@ error: el marcador … declara owner más de una vez: reescribí la línea, no l
 y `install.sh` se niega con el mismo diagnóstico. Para cambiar de dueño,
 **reescribí la línea, no la agregues**: un
 `echo owner=edition >> .selene-install` deja dos claves y produce ese error.
-La recuperación es explícita: **editá el marcador** —dejá una línea
-`name=selene` y una `owner=self` o `owner=edition`— **o borralo**;
-`uninstall.sh` también funciona sobre un árbol con marcador duplicado (su
-guarda sólo exige la presencia del marcador).
+La recuperación es explícita: **reescribí la línea** —dejá una única
+`owner=self` o `owner=edition`— o **reinstalá con `install.sh`**, que
+redeclara `owner=self`. **Borrar el marcador no restaura las
+actualizaciones**: sin marcador el árbol se trata como de la edición (exit
+`3`); también funciona `uninstall.sh`, que sólo exige la presencia del
+marcador y borra el árbol completo.
 
 La URL de releases sale de `SHELL_UPDATE_URL` o, por defecto, del endpoint de
 este repo (`repos/MrUse77/Selene-Shell/releases/latest`): un espejo puede
@@ -234,10 +236,34 @@ de Selene y se dice.
 **`--apply` nunca degrada ni reinstala por reinstalar**: la comparación
 contra la instalada va **antes** de descargar — si lo instalado ya es el
 último release, sale sin bajar nada, y si está adelante del release no toca
-nada (exit `9`). Sólo con un release posterior baja el tarball, que sale de
-una **plantilla fija** con el tag ya validado
-(`…/archive/refs/tags/<tag>.tar.gz`) — con redirects prohibidos, la URL no
-puede escaparse.
+nada (exit `9`). Sólo con un release posterior baja el **asset del
+release** y su digest, desde una **plantilla fija** con el tag ya validado
+(`…/releases/download/<tag>/selene-<tag>.tar.gz` y su `.sha256`, que
+`release.yml` publica con el mismo conjunto de archivos que instala
+`install.sh`) — la ruta no puede escaparse.
+
+Los redirects **sí se permiten** (GitHub los usa para sus assets), acotados
+a 3 saltos y con el **destino verificado**: la URL efectiva tiene que tener
+el host declarado o, si el declarado es `github.com`, uno de los hosts de
+assets de GitHub (`codeload.github.com`,
+`objects.githubusercontent.com`,
+`release-assets.githubusercontent.com`). Un espejo propio no hereda esos
+hosts: su redirect a codeload termina en un host no permitido. El digest se
+baja por el mismo camino y se **verifica antes de extraer**: si no coincide
+con el publicado, no se instala (exit `7`). El `VERSION` interno del
+tarball se sigue exigiendo, pero como consistencia — la garantía es el
+digest publicado por el release, no un dato que el propio tarball declara.
+
+La extracción tiene sus cinturones: **dos temporales distintos** — el
+tarball y las listas del script viven en uno, la extracción en otro, así
+que un miembro del tarball que se llame como un archivo scratch del script
+no puede chocar con la redirección propia (la colisión que escribió afuera
+ya se reprodujo una vez); es una **capa de defensa en profundidad**, no una
+garantía que se pueda probar por sí sola: la que bloquea el repro es el
+filtro de tipos. El archivo se **lista antes de extraer** y se aborta si
+trae rutas absolutas, `..` o **miembros especiales de cualquier tipo**:
+symlinks, FIFOs, dispositivos y hardlinks. Se extrae con `--no-same-owner
+--no-same-permissions`.
 
 La extracción tiene sus tres cinturones: **dos temporales distintos** — el
 tarball y las listas del script viven en uno, la extracción en otro, así que
@@ -251,11 +277,14 @@ ruta real bajo el temporal. Se extrae con `--no-same-owner
 
 **El tarball tiene que ser el release**: el `VERSION` de adentro tiene que
 coincidir con el tag o no se instala (es la misma garantía que
-`release.yml` da al publicar). Y **el éxito se prueba**: después de que el
-`install.sh` del árbol extraído termine en 0 — es él quien escribe el
-prefijo, que preserva tu `shell.json` — se relee el `VERSION` del prefijo y
-se exige el tag; el exit 0 del hijo no es evidencia. El temporal se borra al
-terminar.
+`release.yml` da al publicar). Y **el éxito se prueba contra un árbol
+mínimo**: después de que el `install.sh` del árbol extraído termine en 0 —
+es él quien escribe el prefijo, que preserva tu `shell.json` — se relee el
+`VERSION` del prefijo y se exige el tag, y se exige que existan `shell.qml`
+y el marcador; un install.sh que vacía el prefijo y escribe el tag no
+reporta éxito. Si el dueño lo decidió el **entorno** y el marcador no lo
+declara, el `install.sh` del release corre con `--force`: el override
+documentado tiene que poder terminar. El temporal se borra al terminar.
 
 Exit codes:
 

@@ -19,6 +19,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 PREFIX="${SELENE_PREFIX:-${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/selene}"
 MARKER=".selene-install"
 REPO_PATH="MrUse77/Selene-Shell"
+# S36: los hosts de assets de GitHub, sólo cuando el declarado es github.com.
+GITHUB_ASSET_HOSTS="codeload.github.com objects.githubusercontent.com release-assets.githubusercontent.com"
 DEFAULT_URL="https://api.github.com/repos/$REPO_PATH/releases/latest"
 
 die() { printf 'error: %s\n' "$*" >&2; exit 2; }   # configuración inválida
@@ -42,9 +44,9 @@ usage() {
     printf 'Sin marcador no se sabe quién manda: se lo trata como de la edición\n'
     printf '(exit 3); un marcador sin clave owner es viejo y es self (S24).\n\n'
     printf 'URL de releases: SHELL_UPDATE_URL →\n  %s\n' "$DEFAULT_URL"
-    printf "Sólo https://, sin userinfo y sin redirects (--proto '=https',\n"
-    printf '%s\n' '--max-redirs 0, tope de tamaño): un 302 no se sigue. El path'
-    printf 'es el de este repo: el espejo cambia el host, no el repo.\n\n'
+    printf "Sólo https://, sin userinfo, con redirects acotados (--max-redirs\n"
+    printf '3) y destino verificado contra la lista de hosts, tope de tamaño. El\n'
+    printf 'path es el de este repo: el espejo cambia el host, no el repo.\n\n'
     printf 'Exit codes: 0 al día/aplicado · 2 configuración inválida · 3 dueño\n'
     printf 'edition denegado · 4 no se pudo determinar · 5 hay versión nueva ·\n'
     printf '6 descarga o URL · 7 archivo inválido o VERSION que no coincide ·\n'
@@ -114,7 +116,11 @@ marker_validate() {
 # marcador sin owner, self (S24). La corrupción se detecta siempre (R3-001):
 # si el marcador existe se valida primero; después se resuelve el valor, con
 # el entorno ganando sobre el marcador y decidiendo si no hay marcador.
+# OWNER_SOURCE deja rastro de quién decidió (S39: el override del entorno
+# completa el apply con --force cuando el marcador no lo declara).
 check_owner() {
+    OWNER=""
+    OWNER_SOURCE="marker"
     if { [ -e "$PREFIX/$MARKER" ] || [ -L "$PREFIX/$MARKER" ]; }; then
         if [ -L "$PREFIX/$MARKER" ] || ! [ -f "$PREFIX/$MARKER" ]; then
             # Fase 3: un symlink no es un archivo regular —aunque apunte a un
@@ -129,6 +135,7 @@ check_owner() {
     fi
     if [ -n "${SHELL_UPDATE_OWNER:-}" ]; then
         owner="$SHELL_UPDATE_OWNER"
+        OWNER_SOURCE="env"
     else
         owner="${OWNER:-}"
     fi
@@ -169,13 +176,61 @@ mirror_host() {
     printf '%s\n' "$host"
 }
 
-# S28: la ruta del tarball sale de una plantilla fija con el tag ya validado
-# (forma v?<n>.<n>.<n>[-sufijo acotado], sin /, espacios ni =): no puede
-# escaparse. La garantía documentada es "sin redirects + plantilla fija + tag
-# validado" — no una "expectativa independiente", que fue una promesa falsa
-# cuando se implementó comparando la misma expresión dos veces.
-tarball_url() {
-    TARBALL_URL="https://$(mirror_host)/$REPO_PATH/archive/refs/tags/$TAG.tar.gz"
+# S35: se baja el asset del release, no el archive del tag (GitHub redirige
+# el archive a codeload y la regla de "200 y sin redirects" lo hacía
+# inalcanzable). Plantilla fija con el tag ya validado (forma
+# v?<n>.<n>.<n>[-sufijo acotado], sin /, espacios ni =): la ruta no puede
+# escaparse.
+asset_url() {
+    TARBALL_URL="https://$(mirror_host)/$REPO_PATH/releases/download/$TAG/selene-$TAG.tar.gz"
+    DIGEST_URL="$TARBALL_URL.sha256"
+}
+
+# S36: redirects permitidos con destino verificado. La lista es el host
+# declarado, más los hosts de assets de GitHub sólo si el declarado es
+# github.com; un espejo propio no los hereda.
+asset_hosts_allowed() {
+    declared="$(mirror_host)"
+    printf '%s\n' "$declared"
+    case "$declared" in
+        github.com)
+            for allowed in $GITHUB_ASSET_HOSTS; do
+                printf '%s\n' "$allowed"
+            done
+            ;;
+    esac
+}
+
+host_allowed() {
+    # $1: URL efectiva del redirect. Exigir https sin userinfo y host en la
+    # lista (el userinfo ya se rechaza al declarar, y acá se re-verifica).
+    url="$1"
+    case "$url" in
+        https://*) ;;
+        *) return 1 ;;
+    esac
+    case "$url" in *"@"*) return 1 ;; esac
+    authority="${url#https://}"
+    host="${authority%%/*}"
+    while IFS= read -r allowed; do
+        [ -n "$allowed" ] || continue
+        [ "$host" = "$allowed" ] && return 0
+    done <<EOF
+$(asset_hosts_allowed)
+EOF
+    return 1
+}
+
+# S36: hasta 3 redirects (GitHub redirige los assets) con destino verificado,
+# y 200 exigido en el destino. El cuerpo va al archivo con -o; el código y la
+# URL efectiva, a stdout.
+download_release_file() {
+    out="$(curl -fsSL --max-redirs 3 --max-filesize 52428800 --max-time 60 -w '\n%{http_code}\n%{url_effective}' -o "$2" "$1" 2>/dev/null)" \
+        || fail6 "no se pudo descargar $1 (curl salió con $?)"
+    code="$(printf '%s\n' "$out" | tail -n 2 | head -n 1)"
+    effective="$(printf '%s\n' "$out" | tail -n 1)"
+    [ "$code" = "200" ] || fail6 "la descarga de $1 no es 200 (código $code)"
+    host_allowed "$effective" || fail6 "el redirect de $1 terminó en un host no permitido ($effective)"
 }
 
 # El prefijo se valida igual que en los hermanos, antes del portón: un
@@ -226,13 +281,13 @@ installed_version() {
 # "actualizá". curl -f no falla en 3xx, así que el código HTTP se verifica:
 # un 302 —aun con cuerpo JSON— no se usa.
 fetch_tag() {
-    payload="$(curl -fsS --proto '=https' --max-redirs 0 --max-filesize 52428800 --max-time 8 -w '\n%{http_code}' -H 'Accept: application/vnd.github+json' "$1" 2>/dev/null)" \
+    out="$(curl -fsSL --max-redirs 3 --max-filesize 52428800 --max-time 8 -w '\n%{http_code}\n%{url_effective}' -H 'Accept: application/vnd.github+json' "$1" 2>/dev/null)" \
         || fail "no se pudo consultar $1 (curl salió con $?)"
-    code="${payload##*
-}"
-    payload="${payload%
-*}"
-    [ "$code" = "200" ] || fail "la respuesta de $1 no es 200 (código $code): un redirect no se sigue ni se usa"
+    code="$(printf '%s\n' "$out" | tail -n 2 | head -n 1)"
+    effective="$(printf '%s\n' "$out" | tail -n 1)"
+    payload="$(printf '%s\n' "$out" | sed -e '$d' -e '$d')"
+    [ "$code" = "200" ] || fail "la respuesta de $1 no es 200 (código $code)"
+    host_allowed "$effective" || fail6 "el redirect de $1 terminó en un host no permitido ($effective)"
     [ -n "$payload" ] || fail "la respuesta de $1 está vacía"
     tag="$(printf '%s\n' "$payload" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
     [ -n "$tag" ] || fail "la respuesta de $1 no tiene un tag_name"
@@ -315,11 +370,12 @@ cmd_apply() {
         mayor) ;;
     esac
 
-    tarball_url
+    asset_url
 
     if [ "$DRY_RUN" = 1 ]; then
         printf 'Se aplicaría (dry-run):\n'
-        info "tarball: $TARBALL_URL"
+        info "asset: $TARBALL_URL"
+        info "digest: $DIGEST_URL"
         info "tag: $TAG (instalada: $INSTALLED)"
         info "después: SELENE_PREFIX=$PREFIX bash <árbol extraído>/install.sh"
         exit 0
@@ -333,11 +389,18 @@ cmd_apply() {
     extract="$(mktemp -d)" || fail6 "no se pudo crear el directorio de extracción"
     trap 'rm -rf "$scratch" "$extract"' EXIT
 
-    # S28: igual que el API, la descarga exige 200 — curl -f no falla en 3xx
-    # y un 302 con cuerpo gzip válido se extraería.
-    code="$(curl -fsS --proto '=https' --max-redirs 0 --max-filesize 52428800 --max-time 60 -w '%{http_code}' -o "$scratch/tarball.tar.gz" "$TARBALL_URL" 2>/dev/null)" \
-        || fail6 "no se pudo descargar $TARBALL_URL (curl salió con $?)"
-    [ "$code" = "200" ] || fail6 "la descarga de $TARBALL_URL no es 200 (código $code): un redirect no se usa y no se extrae nada"
+    # S37: el digest es la garantía de integridad (publicado por el release,
+    # no declarado por el propio tarball): se baja y se verifica antes de
+    # extraer. El VERSION interno se sigue exigiendo, como consistencia.
+    download_release_file "$TARBALL_URL" "$scratch/tarball.tar.gz"
+    download_release_file "$DIGEST_URL" "$scratch/digest.sha256"
+    if ! command -v sha256sum >/dev/null 2>&1; then
+        fail "no se encontró sha256sum: no se puede verificar el digest del release"
+    fi
+    expected="$(sed -n 's/^\([0-9a-fA-F]\{64\}\).*/\1/p' "$scratch/digest.sha256" | head -n 1)"
+    [ -n "$expected" ] || die7 "el digest de $TARBALL_URL no tiene la forma esperada (hash de 64 hex): no se extrae nada"
+    actual="$(sha256sum "$scratch/tarball.tar.gz" | sed -n 's/^\([0-9a-fA-F]\{64\}\).*/\1/p')"
+    [ "$actual" = "$expected" ] || die7 "el digest del tarball ($actual) no coincide con el publicado ($expected): el archivo no es el que dice ser"
     if ! tar -tzf "$scratch/tarball.tar.gz" > "$scratch/miembros.list" 2>/dev/null; then
         fail6 "el tarball de $TARBALL_URL no se pudo leer (¿descarga corrupta?)"
     fi
@@ -358,6 +421,9 @@ cmd_apply() {
         perms="${listing%% *}"
         case "$perms" in
             l*) die7 "el tarball de $TARBALL_URL trae un symlink (${listing#"$perms" }): no se extraen links" ;;
+            p*) die7 "el tarball de $TARBALL_URL trae un FIFO (${listing#"$perms" }): no se extrae nada" ;;
+            [bc]*) die7 "el tarball de $TARBALL_URL trae un dispositivo (${listing#"$perms" }): no se extrae nada" ;;
+            h*) die7 "el tarball de $TARBALL_URL trae un hardlink (${listing#"$perms" }): no se extrae nada" ;;
         esac
     done < "$scratch/tipos.list"
 
@@ -379,9 +445,9 @@ cmd_apply() {
         fi
     done < "$scratch/dirs.list"
     [ -n "$tree" ] || tree="$extract"
-    if [ -L "$tree" ]; then
-        die7 "la raíz del tarball es un symlink ($tree): no se instala nada"
-    fi
+    # Cinturón, no una verificación que corra: el filtro de arriba ya prohibió
+    # los symlinks del archivo, así que find -type d nunca devuelve un link y
+    # la ruta no puede salir del temporal.
     extract_real="$(realpath -m -- "$extract")"
     tree_real="$(realpath -m -- "$tree")"
     case "$tree_real" in
@@ -404,13 +470,27 @@ cmd_apply() {
         die7 "el install.sh del tarball no es un archivo propio"
     fi
 
+    # S39: si el dueño lo decidió el entorno y el marcador no lo declara, el
+    # install.sh del release corre con --force: el override documentado tiene
+    # que poder terminar. Si el marcador declara self, no hace falta.
+    install_args=""
+    if [ "${OWNER_SOURCE:-}" = env ] && [ "$owner" = self ] && [ "${OWNER:-}" != self ]; then
+        install_args="--force"
+        info "el dueño lo decidió el entorno y el marcador no lo declara: install.sh corre con --force"
+    fi
     printf 'Selene: aplicando %s (instalada: %s) con install.sh del árbol extraído.\n' "$TAG" "$INSTALLED"
-    if SELENE_PREFIX="$PREFIX" bash "$tree/install.sh"; then
+    if SELENE_PREFIX="$PREFIX" bash "$tree/install.sh" $install_args; then
         # S32: el éxito se prueba. El exit 0 del hijo no es evidencia.
         applied="$(tr -d ' \t\r\n' < "$PREFIX/VERSION" 2>/dev/null)" || applied=""
         applied="${applied#v}"
         if [ "$applied" != "$tag_norm" ]; then
             printf 'error: install.sh salió 0 pero el prefijo quedó en "%s" (se esperaba %s)\n' "${applied:-sin VERSION}" "$tag_norm" >&2
+            exit 8
+        fi
+        # S38: el éxito se prueba contra un árbol mínimo, no sólo el VERSION:
+        # un install.sh que vacía el prefijo y escribe el tag no reporta éxito.
+        if [ ! -f "$PREFIX/shell.qml" ] || [ ! -f "$PREFIX/$MARKER" ]; then
+            printf 'error: install.sh salió 0 pero el árbol quedó incompleto (falta shell.qml o %s)\n' "$MARKER" >&2
             exit 8
         fi
         printf 'Listo: Selene actualizada a %s.\n' "$tag_norm"

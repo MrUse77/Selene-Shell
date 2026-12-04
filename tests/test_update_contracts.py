@@ -11,8 +11,10 @@ exit codes y los mensajes, y ejecutan el script contra un servidor falso local
 
 from pathlib import Path
 import functools
+import hashlib
 import io
 import json
+import re
 import os
 import shutil
 import ssl
@@ -100,12 +102,13 @@ class TheArtifact(unittest.TestCase):
         self.assertRegex(source, r"\bmktemp -d\b")
         self.assertIn("--no-same-owner --no-same-permissions", source,
                       "la extracción no trae dueños ni permisos del tarball")
-        self.assertGreaterEqual(source.count("--max-redirs 0"), 2,
-                                "sin redirects, en las dos descargas (S28)")
+        self.assertGreaterEqual(source.count("max-redirs"), 3,
+                                "S36: redirects acotados en API, tarball y digest")
         # Cota puesta por el propio autor (no por el spec): que el artefacto no
-        # vuelva a crecer sin querer. Fase 3 (S25-S33) la subió de 260 a este
-        # tope: --apply volvió con toda su superficie de guardas.
-        self.assertLessEqual(len(source.splitlines()), 460,
+        # vuelva a crecer sin querer. Fase 3 (S25-S33) la subió de 260 a 460 y
+        # la Fase 3.1 (asset con digest, allowlist de hosts, S38-S40), a este
+        # tope: --apply ahora verifica el digest y el host del redirect.
+        self.assertLessEqual(len(source.splitlines()), 540,
                              "update.sh no tiene que volver a engordar")
 
     def test_s17_the_policy_does_not_live_in_shell_json(self) -> None:
@@ -130,6 +133,37 @@ class TheArtifact(unittest.TestCase):
         for removed in ("updateOwner", "updateUrl"):
             self.assertNotIn(removed, readme, f"el README todavía documenta {removed!r}")
 
+    def test_t18_the_workflow_publishes_the_asset_with_digest(self) -> None:
+        """Fase 3.1 (T18): release.yml construye selene-<tag>.tar.gz con el
+        mismo conjunto que instala install.sh (RUNTIME_PATHS), publica el
+        digest y lo sube al release existente."""
+        yml = read(".github/workflows/release.yml")
+        for needle in ("selene-$tag.tar.gz", "selene-$tag.tar.gz.sha256",
+                       "sha256sum", "gh release upload", "tar --no-same-owner"):
+            self.assertIn(needle, yml, f"el workflow no publica {needle!r}")
+        # La lista de paths del workflow tiene que ser la de RUNTIME_PATHS de
+        # install.sh: si alguna de las dos cambia sola, el asset deja de ser
+        # lo que install.sh sabe instalar.
+        install_paths = re.search(r"RUNTIME_PATHS=\(([^)]*)\)", read("install.sh"))
+        assert install_paths is not None, "install.sh sin RUNTIME_PATHS"
+        expected = install_paths.group(1).split()
+        yml_paths = re.search(r"for path in ([^\n]*); do", yml)
+        assert yml_paths is not None, "el workflow no tiene la copia de RUNTIME_PATHS"
+        self.assertEqual(yml_paths.group(1).split(), expected,
+                         "la lista del asset del workflow desincronizó con install.sh")
+
+    def test_t19_the_apply_contract_is_in_the_script(self) -> None:
+        """Fase 3.1 (T19): el asset, la allowlist de hosts, el digest y las
+        verificaciones S38/S39/S40 están en el código, no en la documentación."""
+        source = UPDATE.read_text(encoding="utf-8")
+        for needle in ("releases/download/", "selene-$TAG.tar.gz", ".sha256",
+                       "--max-redirs 3", "url_effective",
+                       "codeload.github.com", "objects.githubusercontent.com",
+                       "release-assets.githubusercontent.com",
+                       "sha256sum", "no coincide con el publicado",
+                       "quedó incompleto", "install.sh corre con --force"):
+            self.assertIn(needle, source, f"update.sh no implementa {needle!r}")
+
     def test_the_spec_records_the_fase_1(self) -> None:
         spec = read("odd/tasks/update-ownership.md")
         for needle in ("L8", "S16", "S17", "S18", "S19", "S20", "S21", "supersede"):
@@ -150,39 +184,60 @@ class _ReleaseHandler(SimpleHTTPRequestHandler):
 
 
 class _RedirectingHandler(_ReleaseHandler):
-    """Servidor que responde con un 302 real —del endpoint del API o del
-    tarball, según redirect_what— y con cuerpo: como curl -f no falla en 3xx,
-    un cuerpo así se usaría como respuesta válida si el código no se
-    verificara. Si el cliente lo sigue, el hit queda registrado."""
+    """Servidor que redirige con 302 reales según redirect_what:
+
+    - "api-fake": el /releases/latest redirige a redirect_location (por
+      defecto, un host ajeno); el destino sirve un JSON mentiroso v9.9.9.
+    - "fixed": el archivo del tarball redirige a redirect_location (un host
+      alcanzable en el sandbox, para probar la allowlist por host).
+    - "asset-cdn": el asset del release redirige a
+      release-assets.githubusercontent.com SÓLO cuando el Host es github.com
+      (el follow, resuelto por el stub de curl, sirve el archivo).
+    - "foreign": el tarball redirige a un host ajeno.
+
+    http.server llama a handle() dentro de super().__init__, así que los
+    atributos se asignan antes de esa llamada, no después."""
 
     def __init__(self, *args, **kwargs) -> None:
-        # http.server llama a handle() dentro de super().__init__: el atributo
-        # tiene que existir ANTES de esa llamada, no después.
-        self.redirect_what = kwargs.pop("redirect_what", "api")
+        self.redirect_what = kwargs.pop("redirect_what", None)
+        self.redirect_location = kwargs.pop("redirect_location", None)
         super().__init__(*args, **kwargs)
-
-    def _redirect_body(self) -> bytes:
-        """Cuerpo del 302: JSON mentiroso en el API; y en el tarball, un gzip
-        VÁLIDO (el tarball real que el docroot sirve) — el defecto ya medido:
-        con -f y sin chequeo de código, ese cuerpo se extrae."""
-        if self.redirect_what == "api":
-            return b'{"tag_name": "v9.9.9"}\n'
-        if self.redirect_what == "tarball-gzip":
-            with open(self.translate_path(self.path), "rb") as f:
-                return f.read()
-        return b"esto no es un tarball"
 
     def do_GET(self) -> None:
         _ReleaseHandler.hits.append(self.path)
-        target = "/releases/latest" if self.redirect_what == "api" else "/archive/refs/tags/"
-        if target in self.path:
-            body = self._redirect_body()
+        host = (self.headers.get("Host") or "").split(":")[0]
+
+        if self.redirect_what == "api-fake" and "/releases/latest" in self.path:
+            self.send_response(302)
+            self.send_header("Location",
+                             self.redirect_location or "https://evil.example/elsewhere")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        if self.redirect_what == "asset-cdn" and "releases/download/" in self.path \
+                and self.path.endswith(".tar.gz") and host == "github.com":
+            self.send_response(302)
+            self.send_header("Location",
+                             f"https://release-assets.githubusercontent.com{self.path}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        if self.redirect_what == "fixed" and "releases/download/" in self.path:
+            self.send_response(302)
+            self.send_header("Location", self.redirect_location or "https://evil.example/elsewhere")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        if self.redirect_what == "foreign" and "releases/download/" in self.path:
             self.send_response(302)
             self.send_header("Location", "https://evil.example/elsewhere")
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", "0")
             self.end_headers()
-            self.wfile.write(body)
             return
+
         SimpleHTTPRequestHandler.do_GET(self)
 
 
@@ -205,7 +260,8 @@ class ReleaseHarness(unittest.TestCase):
         stub.chmod(0o755)
         self.docroot = self.sandbox / "docroot"
         self.docroot.mkdir()
-        self.server = None
+        self.servers = []
+        self.cert = None
         self.addCleanup(self.stop_server)
         _ReleaseHandler.hits = []
 
@@ -303,45 +359,84 @@ class ReleaseHarness(unittest.TestCase):
 
     # ---- Servidor falso (TLS con certificado propio, sin red real) ----
 
-    def start_server(self, redirect: str | None = None) -> None:
-        cert = self.sandbox / "cert.pem"
-        key = self.sandbox / "key.pem"
-        subprocess.run(
-            ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-             "-keyout", str(key), "-out", str(cert), "-days", "2",
-             "-subj", "/CN=127.0.0.1",
-             "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost"],
-            check=True, capture_output=True, timeout=60,
-        )
+    def start_server(self, redirect: str | None = None,
+                     redirect_location: str | None = None) -> int:
+        """Levanta un servidor falso; varios pueden coexistir (los redirects
+        de Fase 3.1 apuntan a un segundo servidor alcanzable). El cert se
+        genera una vez por test y todos los servidores lo comparten. Escribe
+        el stub de curl con --resolve para los hosts de GitHub: así un test
+        con `github.com` declarado nunca sale a la red real. Devuelve el
+        puerto."""
+        if self.cert is None:
+            cert = self.sandbox / "cert.pem"
+            key = self.sandbox / "key.pem"
+            subprocess.run(
+                ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                 "-keyout", str(key), "-out", str(cert), "-days", "2",
+                 "-subj", "/CN=127.0.0.1",
+                 "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost,"
+                            "DNS:github.com,DNS:codeload.github.com,"
+                            "DNS:release-assets.githubusercontent.com,"
+                            "DNS:objects.githubusercontent.com"],
+                check=True, capture_output=True, timeout=60,
+            )
+            self.cert = cert
+        cert = self.cert
         handler_class = _RedirectingHandler if redirect else _ReleaseHandler
+        kwargs: dict = {"directory": str(self.docroot)}
         if redirect:
-            handler = functools.partial(handler_class, directory=str(self.docroot),
-                                        redirect_what=redirect)
-        else:
-            handler = functools.partial(handler_class, directory=str(self.docroot))
+            kwargs["redirect_what"] = redirect
+            if redirect_location is not None:
+                kwargs["redirect_location"] = redirect_location
+        handler = functools.partial(handler_class, **kwargs)
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(cert, key)
+        context.load_cert_chain(cert, self.sandbox / "key.pem")
         httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
-        self.server = httpd
-        self.cert = cert
+        self.servers.append(httpd)
+        port = httpd.server_address[1]  # type: ignore[attr-defined]
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
+        return port
+
+    def point_curl_at(self, port: int) -> None:
+        """Apunta los hosts de GitHub al servidor falso con --connect-to, que
+        es transparente para curl: la URL y el Host header quedan intactos, así
+        que un test con `github.com` declarado nunca sale a la red real y
+        %{url_effective} conserva el host que hay que verificar."""
+        stub = self.bin / "curl"
+        connect_tos = " ".join(
+            f"--connect-to {h}:443:127.0.0.1:{port}"
+            for h in ("github.com", "codeload.github.com",
+                      "release-assets.githubusercontent.com",
+                      "objects.githubusercontent.com"))
+        stub.write_text("#!/bin/sh\nexec /usr/bin/curl " + connect_tos + ' "$@"\n',
+                        encoding="utf-8")
+        stub.chmod(0o755)
 
     def stop_server(self) -> None:
-        if self.server is not None:
-            self.server.shutdown()
-            self.server = None
+        for httpd in self.servers:
+            httpd.shutdown()
+        self.servers = []
 
     @property
     def port(self) -> int:
-        assert self.server is not None
-        return self.server.server_address[1]  # type: ignore[attr-defined]
+        """El puerto del último servidor levantado (compat con los tests que
+        declaran su URL contra el server más reciente)."""
+        return self.last_port()
 
     @property
     def api_url(self) -> str:
         return f"https://127.0.0.1:{self.port}{API_PATH}"
+
+    @property
+    def github_api_url(self) -> str:
+        return f"https://github.com{API_PATH}"
+
+    def last_port(self) -> int:
+        assert self.servers, "no hay servidores levantados"
+        return self.servers[-1].server_address[1]  # type: ignore[attr-defined]
 
     def set_release_tag(self, tag: str | None) -> None:
         """Publica el JSON del release con ese tag (None lo deja sin tag_name)."""
@@ -359,6 +454,8 @@ class ReleaseHarness(unittest.TestCase):
                     extra_members: list[str] | None = None,
                     absolute_members: list[str] | None = None,
                     dotdot_members: list[str] | None = None,
+                    fifo_members: list[str] | None = None,
+                    digest_sha256: str | None = None,
                     pad_bytes: int = 0) -> None:
         """Publica el tarball del release: wrapper de directorio como los
         archives de GitHub, el install.sh real (o uno fijo con install_body),
@@ -392,7 +489,10 @@ class ReleaseHarness(unittest.TestCase):
 
         target = self.docroot / f"{REPO_PATH}/archive/refs/tags"
         target.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(target / f"{tag}.tar.gz", "w:gz") as tar:
+        asset_dir = self.docroot / f"{REPO_PATH}/releases/download/{tag}"
+        asset_dir.mkdir(parents=True, exist_ok=True)
+        tar_path = target / f"{tag}.tar.gz"
+        with tarfile.open(tar_path, "w:gz") as tar:
             tar.add(wrapper, arcname=wrapper.name)
             for name in (symlink_members or []):
                 link = tarfile.TarInfo(name)
@@ -413,6 +513,20 @@ class ReleaseHarness(unittest.TestCase):
                 data = b"fuga\n"
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
+            for name in (fifo_members or []):
+                info = tarfile.TarInfo(name)
+                info.type = tarfile.FIFOTYPE
+                tar.addfile(info)
+
+        # Fase 3.1 (S34/S35): el asset del release, con su digest, en la ruta
+        # que la plantilla de update.sh baja.
+        data = tar_path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        asset_tarball = asset_dir / f"selene-{tag}.tar.gz"
+        asset_tarball.write_bytes(data)
+        (asset_dir / f"selene-{tag}.tar.gz.sha256").write_text(
+            (digest if digest_sha256 is None else digest_sha256)
+            + f"  selene-{tag}.tar.gz\n", encoding="utf-8")
 
     def plant_canary(self) -> Path:
         canary = self.sandbox / "canario"
@@ -437,7 +551,7 @@ class ReleaseHarness(unittest.TestCase):
 
     def run_update(self, *args: str, **extra_env: str) -> subprocess.CompletedProcess:
         env = {**self.env, **extra_env}
-        if self.server is not None:
+        if self.servers:
             # curl valida el certificado propio contra este bundle; el script
             # no cambia nada para los tests.
             env.setdefault("CURL_CA_BUNDLE", str(self.cert))
@@ -998,21 +1112,24 @@ class ReleaseHarness(unittest.TestCase):
 
     # ---- Sin redirects, sin userinfo, URL declarable (S18) ----
 
-    def test_s18_a_redirect_from_the_api_is_not_followed(self) -> None:
-        """El API responde 302 hacia otro path; si curl lo siguiera, leería un
-        release mentiroso de /elsewhere y ofrecería una actualización."""
-        self.start_server(redirect="api")
+    def test_s18_an_api_redirect_outside_the_allowlist_is_rejected(self) -> None:
+        """S36: el redirect del API que termina en un host fuera de la lista
+        no se usa, aunque el destino conteste 200 con un JSON mentiroso: sin
+        allowlist, este JSON v9.9.9 ofrecería una actualización."""
+        port2 = self.start_server()   # destino alcanzable: JSON v9.9.9 con 200
+        self.set_release_tag("v9.9.9")
+        port1 = self.start_server(redirect="api-fake",
+                                  redirect_location=f"https://localhost:{port2}{API_PATH}")
+        self.point_curl_at(port1)
         self.seed_prefix("0.1.0")
-        evil = self.docroot / "elsewhere" / "evil.json"
-        evil.parent.mkdir(parents=True)
-        evil.write_text('{"tag_name": "v9.9.9"}\n', encoding="utf-8")
 
         result = self.run_update(SHELL_UPDATE_URL=self.api_url)
 
-        self.assertEqual(result.returncode, EXIT_UNDETERMINED, result.stderr)
+        self.assertEqual(result.returncode, EXIT_APPLY_URL, result.stderr)
+        self.assertIn("no permitido", result.stderr)
+        self.assertIn("localhost", result.stderr)
         self.assertNotEqual(result.returncode, EXIT_NEW_VERSION,
-                            "un release de /elsewhere no puede ofrecer una actualización")
-        self.assertHits([API_PATH], "el 302 no se sigue: nunca se pide /elsewhere/evil.json")
+                            "un release de un host fuera de la lista no puede ofrecer nada")
 
     def test_s18_an_untrusted_url_is_rejected_before_any_connection(self) -> None:
         """Sólo https, sin userinfo y sólo el endpoint de este repo: el espejo
@@ -1037,8 +1154,8 @@ class ReleaseHarness(unittest.TestCase):
     # ---- Fase 3: --apply, cada defecto histórico con su prueba (S25-S33) ----
 
     def test_s25_apply_installs_a_newer_release(self) -> None:
-        """El camino feliz: descarga el tarball del release más nuevo, lo
-        verifica y deja la escritura en install.sh, que preserva la config."""
+        """El camino feliz: baja el asset del release más nuevo, verifica el
+        digest y deja la escritura en install.sh, que preserva la config."""
         self.start_server()
         self.set_release_tag("v0.2.0")
         self.put_tarball("v0.2.0")
@@ -1049,7 +1166,11 @@ class ReleaseHarness(unittest.TestCase):
         result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
 
         self.assertEqual(result.returncode, EXIT_OK, result.stderr)
-        self.assertHits([API_PATH, f"{ARCHIVE_PATH}/v0.2.0.tar.gz"])
+        self.assertHits([
+            API_PATH,
+            f"/{REPO_PATH}/releases/download/v0.2.0/selene-v0.2.0.tar.gz",
+            f"/{REPO_PATH}/releases/download/v0.2.0/selene-v0.2.0.tar.gz.sha256",
+        ])
         self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
                          "0.2.0")
         self.assertEqual(read_marker_owner(self.prefix / ".selene-install"), "self")
@@ -1067,7 +1188,7 @@ class ReleaseHarness(unittest.TestCase):
 
         self.assertEqual(result.returncode, EXIT_OK, result.stderr)
         self.assertIn("Se aplicaría", result.stdout)
-        self.assertIn(f"{ARCHIVE_PATH}/v0.2.0.tar.gz", result.stdout)
+        self.assertIn(f"/{REPO_PATH}/releases/download/v0.2.0/selene-v0.2.0.tar.gz", result.stdout)
         self.assertIn("install.sh", result.stdout)
         self.assertHits([API_PATH], "el dry-run no baja el tarball")
         self.assertEqual(self.snapshot(self.prefix), before)
@@ -1116,38 +1237,71 @@ class ReleaseHarness(unittest.TestCase):
         self.assertHits([API_PATH], "con lo instalado al día no se consulta el tarball")
         self.assertEqual(self.snapshot(self.prefix), before)
 
-    def test_s28_apply_a_redirect_is_never_followed(self) -> None:
-        """S28: sin redirects en las dos descargas, y curl -f no cubre 3xx.
-        Un 302 del API con cuerpo JSON no se usa como respuesta (exit 4); un
-        302 del tarball con un cuerpo que no es gzip no se extrae (exit 6)."""
-        self.start_server(redirect="api")
+    def test_s28_apply_a_redirect_outside_the_allowlist_is_rejected(self) -> None:
+        """S36: el redirect del tarball que termina en un host fuera de la
+        lista no se extrae, aunque el destino conteste 200 con el tarball
+        real: sin allowlist, este apply instalaría entero."""
+        port2 = self.start_server()   # destino alcanzable: sirve el tarball real
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0")
+        port1 = self.start_server(redirect="fixed",
+                                  redirect_location=f"https://localhost:{port2}{ARCHIVE_PATH}/v0.2.0.tar.gz")
+        self.point_curl_at(port1)
+        self.seed_prefix("0.1.0", owner="self")
+        # (el point_curl_at apunta al declarado: el follow a localhost:port2
+        # es alcanzable sin stub)
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_APPLY_URL, result.stderr)
+        self.assertIn("no permitido", result.stderr)
+        self.assertIn("localhost", result.stderr)
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
+                         "0.1.0", "nada se extrae ni se instala")
+
+    # ---- Fase 3.1: asset con digest, allowlist y árbol mínimo (S34-S40) ----
+
+    def test_s36_redirect_to_the_cdn_is_allowed_and_installs(self) -> None:
+        """S36: con github.com declarado, el redirect a los hosts de assets de
+        GitHub está permitido; el asset se baja y se instala."""
+        self.start_server(redirect="asset-cdn")
+        self.point_curl_at(self.port)
         self.set_release_tag("v0.2.0")
         self.put_tarball("v0.2.0")
         self.seed_prefix("0.1.0", owner="self")
 
-        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.github_api_url)
 
-        self.assertEqual(result.returncode, EXIT_UNDETERMINED, result.stderr)
-        self.assertIn("no es 200", result.stderr)
-        self.assertHits([API_PATH], "el 302 del API no se sigue")
+        self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
+                         "0.2.0")
+        asset_path = f"/{REPO_PATH}/releases/download/v0.2.0/selene-v0.2.0.tar.gz"
+        self.assertEqual(_ReleaseHandler.hits.count(asset_path), 2,
+                         "el redirect a la CDN se siguió: el mismo path dos veces")
 
-        self.stop_server()
-        _ReleaseHandler.hits.clear()
-        self.start_server(redirect="tarball")
+    def test_s36_a_foreign_redirect_is_rejected(self) -> None:
+        """T20: redirect a un host ajeno → exit 6 (el destino no es alcanzable
+        en el sandbox: curl muere resolviéndolo)."""
+        self.start_server(redirect="foreign")
+        self.point_curl_at(self.port)
         self.set_release_tag("v0.2.0")
-        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+        self.put_tarball("v0.2.0")
+        self.seed_prefix("0.1.0", owner="self")
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.github_api_url)
+
         self.assertEqual(result.returncode, EXIT_APPLY_URL, result.stderr)
-        self.assertIn("código 302", result.stderr)
-        self.assertHits([API_PATH, f"{ARCHIVE_PATH}/v0.2.0.tar.gz"],
-                        "el 302 del tarball no se sigue a otro host")
         self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
                          "0.1.0")
 
-    def test_s28_a_tarball_redirect_with_gzip_body_is_not_used(self) -> None:
-        """El mismo hallazgo del lado de la API, en el tarball: con -f y sin
-        chequeo de código, un 302 con cuerpo gzip VÁLIDO (el tarball real)
-        se extrae y se instala. La descarga exige 200 → exit 6, sin extraer."""
-        self.start_server(redirect="tarball-gzip")
+    def test_s36_a_mirror_does_not_inherit_the_github_hosts(self) -> None:
+        """S36: un espejo propio no hereda los hosts de GitHub: su redirect a
+        codeload.github.com termina en un host no permitido, aunque el
+        destino conteste 200 con el tarball real."""
+        port2 = self.start_server()   # destino alcanzable: sirve el tarball real
+        port1 = self.start_server(redirect="fixed",
+                                  redirect_location=f"https://codeload.github.com{ARCHIVE_PATH}/v0.2.0.tar.gz")
+        self.point_curl_at(port2)
         self.set_release_tag("v0.2.0")
         self.put_tarball("v0.2.0")
         self.seed_prefix("0.1.0", owner="self")
@@ -1155,12 +1309,77 @@ class ReleaseHarness(unittest.TestCase):
         result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
 
         self.assertEqual(result.returncode, EXIT_APPLY_URL, result.stderr)
-        self.assertIn("no es 200", result.stderr)
-        self.assertIn("código 302", result.stderr)
-        self.assertHits([API_PATH, f"{ARCHIVE_PATH}/v0.2.0.tar.gz"],
-                        "el 302 se baja pero no se usa")
+        self.assertIn("no permitido", result.stderr)
+        self.assertIn("codeload.github.com", result.stderr,
+                      "el diagnóstico nombra el host que no está en la lista")
         self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
-                         "0.1.0", "nada se extrae ni se instala")
+                         "0.1.0")
+
+    def test_s37_a_bad_digest_is_rejected_before_extracting(self) -> None:
+        """S37: el digest publicado es la garantía; si no coincide, exit 7 sin
+        extraer nada."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0", digest_sha256="0" * 64)
+        self.seed_prefix("0.1.0", owner="self")
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_APPLY_VERSION, result.stderr)
+        self.assertIn("no coincide", result.stderr)
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
+                         "0.1.0")
+
+    def test_s38_a_minimal_tree_cannot_claim_success(self) -> None:
+        """S38: el éxito se prueba contra un árbol mínimo (tag en VERSION más
+        shell.qml y marcador): un install.sh que vacía el prefijo y escribe el
+        tag no reporta éxito."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0", install_body=(
+            "#!/bin/sh\n"
+            'rm -rf "${SELENE_PREFIX:?}"/*\n'
+            'printf "%s\\n" "0.2.0" > "$SELENE_PREFIX/VERSION"\n'))
+        self.seed_prefix("0.1.0", owner="self")
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_APPLY_INSTALL, result.stderr)
+        self.assertIn("incompleto", result.stderr)
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
+                         "0.2.0", "el tag está; lo que falta es el árbol")
+        self.assertFalse((self.prefix / "shell.qml").exists())
+
+    def test_s39_the_environment_override_completes_the_apply(self) -> None:
+        """S39: si SHELL_UPDATE_OWNER decidió self y el marcador dice edition,
+        el install.sh del release corre con --force y el apply termina."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0")
+        self.seed_prefix("0.1.0", owner="edition")
+
+        result = self.run_update("--apply", SHELL_UPDATE_OWNER="self",
+                                 SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+        self.assertIn("--force", result.stdout,
+                      "el override se le pasa a install.sh, documentado")
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
+                         "0.2.0")
+
+    def test_s40_a_fifo_member_is_rejected(self) -> None:
+        """S40: nada de miembros especiales: un FIFO no se extrae ni se instala."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0", fifo_members=["Selene-Shell-0.2.0/cola"])
+        self.seed_prefix("0.1.0", owner="self")
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_APPLY_VERSION, result.stderr)
+        self.assertIn("FIFO", result.stderr)
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
+                         "0.1.0")
 
     def test_s30_a_symlink_member_is_rejected(self) -> None:
         """S30: el tarball no trae links, ni siquiera a archivos propios. Un
