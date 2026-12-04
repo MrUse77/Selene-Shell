@@ -17,12 +17,12 @@
       "implementedAt": null
     },
     "01-tope-de-carga.html": {
-      "status": "in_progress",
+      "status": "implemented",
       "queued": true,
       "sentAt": "2026-12-02T20:53:26.841Z",
       "startedAt": "2026-12-02T20:56:07.274Z",
-      "implementedAt": null,
-      "note": "Front del tope de carga en implementación sobre odd/tasks/charge-limit.md (T1-T4), delegado a un writer. El popup usa la fila del artboard: switch, subtítulo con el mecanismo detectado y bloque de ausencia cuando el hardware no expone control."
+      "implementedAt": "2026-12-02T21:39:40.382Z",
+      "note": "Implementado y mergeado en main (a18c9f5, PR #60): fila con interruptor, subtítulo con el mecanismo detectado, alcance al pie y los cuatro estados, incluido el bloque de ausencia que esta máquina sin batería renderiza. Verificación end-to-end de la escritura TLP declarada como gap: la máquina de desarrollo no tiene batería ni TLP."
     }
   }
 }
