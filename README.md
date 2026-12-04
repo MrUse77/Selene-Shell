@@ -161,85 +161,64 @@ abre si es una URL de este repositorio.
 
 ### Dueño del árbol y `update.sh`
 
-`update.sh` es el único punto de entrada de una actualización de la shell:
-decide si el árbol se puede actualizar según quién es su dueño y, en el modo
-explícito, deja la escritura del prefijo en `install.sh`. Dos modos:
+`update.sh` es el único punto de entrada de una actualización de la shell, y
+en su Fase 1 hace una sola cosa: **consulta y compara**. Averigua la última
+versión publicada, la compara con la instalada en el prefijo y reporta. No
+descarga el árbol, no extrae, no ejecuta nada y no escribe el prefijo:
+instalar sigue siendo trabajo de `install.sh`, que preserva tu `shell.json`.
 
 ```bash
-./update.sh                     # --check: reporta, no toca nada
-./update.sh --apply             # trae el tarball del release e instala con install.sh
-./update.sh --apply --dry-run   # informa lo que haría, sin descargar ni extraer
+./update.sh --check     # consulta y compara; reporta, no toca nada (el default es el mismo chequeo)
 ```
 
-**`--check`** (también sin argumentos) averigua el último release publicado, lo
-compara contra la versión instalada en el prefijo y reporta: no descarga el
-árbol, no ejecuta nada, no escribe nada. **`--apply`** compara contra la
-versión instalada con la misma comparación y **nunca degrada el árbol**: si lo
-instalado ya es el último release sale sin descargar nada, y si está adelante
-del release (edición o build local) tampoco toca nada. Sólo con un release
-posterior descarga el tarball —listado y acotado antes de extraer: miembros
-absolutos o con `..` rechazados, `--no-same-owner
---no-same-permissions`, y el árbol detectado no puede ser un symlink ni salir
-del temporal—, verifica la URL y el `VERSION` de adentro, e invoca el
-`install.sh` de ese árbol, que preserva tu `shell.json` como siempre. El éxito
-se prueba, no se asume: después del `install.sh` se relee el `VERSION` del
-prefijo y se exige el tag. El temporal se borra al terminar: `update.sh` nunca
-escribe el prefijo, el único escritor sigue siendo `install.sh`.
+El dueño del árbol **no se declara en `shell.json`** (ninguna clave de
+política vive en ese archivo): sale de la cadena
+**`SHELL_UPDATE_OWNER` → línea `owner=` del marcador `.selene-install` →
+`self`**. El instalador deja ese marcador en el prefijo con el nombre, la
+versión y la fecha; la edición puede agregarle una línea `owner=edition`, y
+así declara su dueñez en el único archivo que ya acredita que el árbol es de
+Selene.
 
-El dueño y la URL se declaran con la cadena de siempre:
-**entorno → `shell.json` → default**.
-
-| Qué | Entorno | `shell.json` | Default |
-| --- | --- | --- | --- |
-| Dueño del árbol | `SHELL_UPDATE_OWNER` | `updateOwner` | `self` |
-| URL de releases | `SHELL_UPDATE_URL` | `updateUrl` | `releases/latest` de este repo |
-
-- `self` (el default de siempre): la actualización procede.
+- `self` (el default de siempre): la consulta procede.
 - `edition`: el árbol pertenece a la edición de MoonArch y no se actualiza por
   su cuenta; se actualiza instalando una edición nueva. `update.sh` lo informa
   y termina con exit `3`, sin siquiera salir a la red.
 
-El portón falla cerrado: si `shell.json` existe pero no se puede leer, o
-`updateOwner` declara algo que no sea exactamente `self` o `edition`, es un
-error de configuración (exit `2`, sin red y sin tocar el prefijo): un typo no
-habilita actualizaciones en silencio. El parseo tolera JSON multilínea (el
-valor puede estar en la línea de abajo). Un valor desconocido que venga del
-entorno se avisa y cae al default.
+Un valor presente que no sea exactamente `self` o `edition` —venga del
+entorno o del marcador— es un error de configuración (exit `2`, sin red y sin
+tocar el prefijo): un typo no habilita actualizaciones en silencio.
 
-La URL sólo acepta `https://`, sin userinfo (`@` antes del host) y sin
-redirects (`--proto '=https'`, `--max-redirs 0`, con tope de tamaño): lo que
-baja viene del host verificado o no baja. El path tiene que ser el de este
-repo (`repos/MrUse77/Selene-Shell/releases/latest`): un espejo puede cambiar
-el host, no el repo — el mismo criterio de prefijo confiable que el aviso de
-versión. El tag sale del campo `tag_name` (parseo acotado, sin `jq`) y tiene
-que tener forma `v<n>.<n>.<n>` con sufijo opcional; una prerelease publicada
-nunca se ofrece ni se aplica, igual que en el aviso de versión, pero la
-estable sí reemplaza a su propio rc (instalada `X.Y.Z-rc` con publicado
-`X.Y.Z` → hay versión nueva). La versión instalada sale del `VERSION` del
-árbol y, si falta, del `version=` del marcador `.selene-install`; sin ninguna
-de las dos, el prefijo no es una instalación de Selene y se dice.
+La URL de releases sale de `SHELL_UPDATE_URL` o, por defecto, del endpoint de
+este repo (`repos/MrUse77/Selene-Shell/releases/latest`): un espejo puede
+cambiar el host, no el repo — el mismo criterio de prefijo confiable que el
+aviso de versión. La consulta corre con `--proto '=https'`, `--max-redirs 0`
+y tope de tamaño, rechaza userinfo (`@` antes del host) y **no sigue un
+302**: lo que lee viene del host declarado o no lo lee. El tag sale del campo
+`tag_name` (parseo acotado, sin `jq`) y tiene que tener forma
+`v<n>.<n>.<n>` con sufijo opcional, con los componentes acotados a nueve
+dígitos antes de comparar; una prerelease publicada nunca se ofrece, igual
+que en el aviso de versión, pero la estable sí reemplaza a su propio rc
+(instalada `X.Y.Z-rc` con publicado `X.Y.Z` → hay versión nueva). La versión
+instalada sale del `VERSION` del árbol y, si falta, del `version=` del
+marcador `.selene-install`; sin ninguna de las dos, el prefijo no es una
+instalación de Selene y se dice.
 
 Exit codes:
 
 | Código | Significado |
 | --- | --- |
-| `0` | al día (también: instalada adelante del último release —divergencia declarada—, prerelease no ofrecida, o `--apply` con lo instalado ya en el último release, sin descargar nada) |
-| `2` | uso, prefijo o `shell.json` inválido |
+| `0` | al día (también: instalada adelante del último release —divergencia declarada—, o prerelease no ofrecida) |
+| `2` | configuración inválida (dueño, URL o prefijo) |
 | `3` | dueño `edition`: actualización denegada |
-| `4` | no se pudo determinar (red, timeout, respuesta inválida, URL inválida, prefijo sin versión) |
-| `5` | hay versión nueva disponible (`--check`) |
-| `6` | `--apply`: descarga o verificación de URL falló |
-| `7` | `--apply`: el `VERSION` del tarball no coincide con el tag |
-| `8` | `--apply`: falló `install.sh` |
-| `9` | `--apply`: la versión instalada ya es posterior al último release; el árbol no se degrada nunca |
+| `4` | no se pudo determinar (red, timeout, respuesta inválida, prefijo sin versión) |
+| `5` | hay versión nueva |
 
-El contrato entre repos: la edición declara su dueñez en `shell.json`
-(`updateOwner: "edition"`), el instalador deja `.selene-install` como
-declaración de que el árbol es de Selene (y anota su versión), y `VERSION` es
-la fuente de verdad del release: `release.yml` garantiza que el tarball de un
-tag trae ese `VERSION` adentro, y `update.sh --apply` lo verifica antes de
-instalar. Selene nunca lee la configuración de otro producto para decidir. No
-confundir con `updatesCommand` (el comando del sistema que corre la consola de
+El contrato entre repos: la edición declara su dueñez en el marcador
+(`owner=edition` en `.selene-install`), que es el mismo archivo que
+`install.sh` y `uninstall.sh` ya exigen antes de escribir o borrar, y
+`VERSION` es la fuente de verdad del release publicado. Selene nunca lee la
+configuración de otro producto para decidir. No confundir con
+`updatesCommand` (el comando del sistema que corre la consola de
 actualizaciones de la barra) ni con `updateCheck` (el aviso de versión).
 
 > Estado: esta política vive en la rama `feat/update-ownership`, que
