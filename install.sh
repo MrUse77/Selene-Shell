@@ -24,6 +24,53 @@ RUNTIME_PATHS=(shell.qml Components Modules Services shell.json VERSION)
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 info() { printf '  %s\n' "$*"; }
 
+# Valida el marcador y deja OWNER (vacío si la clave owner no está). Un
+# marcador corrupto es un error de configuración, no una declaración de dueño:
+# falta la línea name=selene; una línea de dueño que no parsea como
+# owner=<valor no vacío> —vacía, con espacios, tab, CR, "=", en mayúsculas,
+# con la clave disfrazada o sin "=" (R4-001)—; o la clave owner duplicada. El diagnóstico es el
+# mismo en install.sh y update.sh: la recuperación es editar el marcador (una
+# línea name=selene y una owner=self|edition) o borrarlo. En install.sh esto
+# va antes de la rama de prefijo ajeno: un marcador roto no puede autorizar
+# un reemplazo, ni siquiera con --force.
+marker_validate() {
+    [ -r "$1" ] || die "el marcador $1 existe pero no se puede leer: sin declaración de dueño legible no se actúa; dejá una línea name=selene y una owner=self|edition, o borralo"
+    name_ok=0
+    hits=0
+    owner=""
+    owner_line=""
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            name=selene) name_ok=1 ;;
+        esac
+        lower="$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')"
+        case "$lower" in *"owner"*) ;; *) continue ;; esac
+        case "$line" in
+            owner=?*) hits=$((hits + 1)); owner="${line#*=}"; owner_line="$line" ;;
+            *) die "el marcador $1 tiene una línea de dueño mal formada ($line): dejá una línea owner=self|edition o borralo" ;;
+        esac
+    done < "$1"
+    [ "$name_ok" -eq 1 ] || die "el marcador $1 no declara name=selene (¿CRLF o BOM?): dejá esa línea y una owner=self|edition, o borralo"
+    [ "$hits" -le 1 ] || die "el marcador $1 declara owner más de una vez: reescribí la línea, no la agregues"
+    if [ "$hits" -eq 1 ]; then
+        if printf '%s' "$owner" | LC_ALL=C grep -q '[^!-~=]'; then
+            die "el marcador $1 tiene una línea de dueño mal formada ($owner_line): el valor no puede tener espacios, tab, CR ni bytes no-ASCII; dejá una línea owner=self|edition o borralo"
+        fi
+        case "$owner" in
+            *=*) die "el marcador $1 tiene una línea de dueño mal formada ($owner_line): el valor no puede contener =; dejá una línea owner=self|edition o borralo" ;;
+        esac
+        # R5: el enum es parte de la declaración, junto a la sintaxis y antes
+        # de cualquier override del entorno: un valor que no sea exactamente
+        # self o edition es corrupto, con el mismo diagnóstico en las dos
+        # puertas (sin escape --force en install).
+        case "$owner" in
+            self|edition) ;;
+            *) die "el marcador $1 declara owner \"$owner\": sólo \"self\" o \"edition\" son válidos; dejá una línea owner=self|edition o borralo" ;;
+        esac
+    fi
+    OWNER="$owner"
+}
+
 for arg in "$@"; do
     case "$arg" in
         --force) FORCE=1 ;;
@@ -42,6 +89,19 @@ done
 # ---- Prefijo ----
 PREFIX="$(validate_prefix "$PREFIX" "$HOME")" || exit 1
 
+# ---- Marcador corrupto: error de configuración, antes de cualquier rama ----
+# Un marcador corrupto no autoriza a nadie, ni siquiera con --force: hoy la
+# rama de prefijo ajeno con --force reemplazaba un árbol cuyo marcador no era
+# un archivo regular, contradiciendo el contrato. Un symlink tampoco es un
+# archivo regular —aunque apunte a un marcador válido, y aunque esté roto—.
+# El diagnóstico es el mismo que el de update.sh.
+if { [ -e "$PREFIX/$MARKER" ] || [ -L "$PREFIX/$MARKER" ]; }; then
+    if [ -L "$PREFIX/$MARKER" ] || ! [ -f "$PREFIX/$MARKER" ]; then
+        die "el marcador $PREFIX/$MARKER existe pero no es un archivo regular (¿symlink, directorio, FIFO?): dejá un archivo regular con una línea name=selene y una owner=self|edition, o borralo"
+    fi
+    marker_validate "$PREFIX/$MARKER"
+fi
+
 # Un prefijo ocupado sólo se reemplaza si el marcador acredita que es nuestro.
 # `shell.qml` no alcanza: cualquier directorio puede tener uno. Un symlink
 # también es un prefijo ocupado, aunque esté roto y `-e` no lo vea: la
@@ -56,6 +116,25 @@ if { [ -e "$PREFIX" ] || [ -L "$PREFIX" ]; } && ! is_selene_tree "$PREFIX"; then
   Si no querés tocar ese directorio, elegí otro prefijo:
     SELENE_PREFIX=/otra/ruta $0"
     fi
+fi
+
+# Adoptabilidad y política son preguntas distintas (Fase 2): `name=selene`
+# acredita que el árbol es de Selene, pero `owner=edition` declara que manda
+# la edición. Nuestro instalador no lo adopta, igual que ante la ausencia del
+# marcador. Un marcador sin clave owner es viejo: lo escribió este script.
+if is_selene_tree "$PREFIX"; then
+    case "${OWNER:-}" in
+        ""|self) ;;
+        *)
+            if [ "$FORCE" = 1 ]; then
+                info "el marcador declara owner=$OWNER; --force: se respalda y se reemplaza"
+            else
+                die "el árbol pertenece a la edición (owner=$OWNER): no se adopta: $PREFIX
+  Si igual querés reemplazarlo:
+    SELENE_PREFIX=\"$PREFIX\" $0 --force"
+            fi
+            ;;
+    esac
 fi
 
 # ---- Requisitos ----
@@ -116,11 +195,13 @@ for path in "${RUNTIME_PATHS[@]}"; do
 done
 
 # El marcador es lo que `uninstall.sh` exige antes de borrar y lo que este
-# script exige antes de mover un prefijo existente.
+# script exige antes de mover un prefijo existente. La línea owner=self
+# declara quién manda (Fase 2): un árbol que instalamos nosotros es nuestro.
 {
     printf 'name=selene\n'
     printf 'version=%s\n' "$(cat "$REPO_DIR/VERSION" 2>/dev/null || printf 'desconocida')"
     printf 'installed_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'desconocido')"
+    printf 'owner=self\n'
 } > "$staging/$MARKER"
 
 # `shell.json` es config del usuario: si existe, entra encima del default.

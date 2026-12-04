@@ -159,6 +159,161 @@ clave, el default es `true`. Un tag con sufijo (`v0.2.0-rc1`) se publica como
 prerelease y nunca se ofrece como actualización, y el link de descarga sólo se
 abre si es una URL de este repositorio.
 
+### Dueño del árbol y `update.sh`
+
+Con un solo dueño del árbol, el ciclo completo vuelve a ser nuestro —
+instalar, actualizar, desinstalar — y `update.sh` es el único punto de
+entrada de la actualización. Dos modos, y el default es el seguro:
+
+```bash
+./update.sh                     # --check: consulta y compara; reporta, no toca nada
+./update.sh --apply             # descarga el tarball del release y actualiza
+./update.sh --apply --dry-run   # informa lo que haría, sin bajar ni extraer
+```
+
+El dueño del árbol **no se declara en `shell.json`** (ninguna clave de
+política vive en ese archivo): sale de la cadena
+**`SHELL_UPDATE_OWNER` → línea `owner=` del marcador `.selene-install` →
+`self`**. En el marcador son dos claves con dos preguntas: `name=selene`
+responde «¿este árbol es de Selene?» (adoptabilidad) y `owner=self|edition`
+responde «¿quién manda?» (política). Sin marcador no se sabe quién manda:
+`update.sh` lo trata como de la edición (exit `3`, sin red; la salida es
+reinstalar con `install.sh`, que deja el marcador). Un marcador viejo **sin
+clave `owner`** lo escribió nuestro instalador: es `self`. Un valor presente
+que no sea exactamente `self` o `edition` —venga del entorno o del
+marcador— es un error de configuración (exit `2`): un typo no habilita
+actualizaciones en silencio.
+
+**Un marcador corrupto es un error de configuración, no una declaración de
+dueño — y las dos puertas se niegan igual: `update.sh` con exit `2` y sin
+red; `install.sh` aun con `--force`.** Es corrupto un marcador que exista y
+no sea un archivo regular — **cualquier symlink cuenta** (a `/dev/null`,
+roto, o a un archivo con un marcador válido: no se sigue el enlace), igual
+que un directorio o un FIFO —; que no declare `name=selene` (falta, BOM, o
+CRLF que rompen la línea); que declare `owner=` más de una vez; que tenga
+una línea de dueño que no parsea como `owner=<valor no vacío>` (`owner=`
+vacía, `owner =` con espacio, `OWNER=` en mayúsculas, `xowner=` disfrazada,
+tab, CR, `=` en el valor, bytes no-ASCII); o que tenga comentarios o
+anotaciones que contengan `owner`: **el marcador es un archivo `clave=valor`
+estricto, sin comentarios** — una línea `# owner=edition to lock` lo vuelve
+corrupto, porque el escaneo ve `owner` aunque la línea esté comentada y
+preferimos fallar a adivinar. La corrupción se detecta siempre, con entorno
+o sin él. `update.sh` termina con:
+
+```text
+error: el marcador … declara owner más de una vez: reescribí la línea, no la agregues
+```
+
+y `install.sh` se niega con el mismo diagnóstico. Para cambiar de dueño,
+**reescribí la línea, no la agregues**: un
+`echo owner=edition >> .selene-install` deja dos claves y produce ese error.
+La recuperación es explícita: **reescribí la línea** —dejá una única
+`owner=self` o `owner=edition`— o **reinstalá con `install.sh`**, que
+redeclara `owner=self`. **Borrar el marcador no restaura las
+actualizaciones**: sin marcador el árbol se trata como de la edición (exit
+`3`); también funciona `uninstall.sh`, que sólo exige la presencia del
+marcador y borra el árbol completo.
+
+La URL de releases sale de `SHELL_UPDATE_URL` o, por defecto, del endpoint de
+este repo (`repos/MrUse77/Selene-Shell/releases/latest`): un espejo puede
+cambiar el host, no el repo — el mismo criterio de prefijo confiable que el
+aviso de versión. Las dos descargas corren con `--proto '=https'`, tope de
+tamaño y rechazan userinfo (`@` antes del host). La **consulta del API no
+sigue ningún redirect** (`--max-redirs 0`) y exige una respuesta `200` al
+host declarado: un 302 —aun con cuerpo JSON— no se usa. La **descarga del
+asset sí permite hasta 3 redirects** (GitHub los usa para sus assets), pero
+se verifica la **URL efectiva de cada salto** contra una lista de hosts: el
+host declarado y, sólo si el declarado es `api.github.com`, los hosts de
+assets de GitHub (`codeload.github.com`,
+`objects.githubusercontent.com`,
+`release-assets.githubusercontent.com`). Un espejo propio no hereda esos
+hosts. Y el destino final también tiene que responder `200`: un 302 con
+cuerpo gzip válido no se extrae.
+El tag sale del campo
+`tag_name` (parseo acotado, sin `jq`), tiene que tener forma `v<n>.<n>.<n>`
+con sufijo opcional —con el sufijo acotado, porque entra en la URL del
+tarball— y los componentes acotados a nueve dígitos antes de comparar; una
+prerelease publicada nunca se ofrece ni se aplica, igual que en el aviso de
+versión, pero la estable sí reemplaza a su propio rc (instalada `X.Y.Z-rc`
+con publicado `X.Y.Z` → hay versión nueva). La versión instalada sale del
+`VERSION` del árbol y, si falta, del `version=` del marcador
+`.selene-install`; sin ninguna de las dos, el prefijo no es una instalación
+de Selene y se dice.
+
+**`--apply` nunca degrada ni reinstala por reinstalar**: la comparación
+contra la instalada va **antes** de descargar — si lo instalado ya es el
+último release, sale sin bajar nada, y si está adelante del release no toca
+nada (exit `9`). Sólo con un release posterior baja el **asset del
+release** y su digest, desde una **plantilla fija** con el tag ya validado
+(`…/releases/download/<tag>/selene-<tag>.tar.gz` y su `.sha256`, que
+`release.yml` publica con el mismo conjunto de archivos que instala
+`install.sh`) — la ruta no puede escaparse.
+
+Los redirects **sí se permiten** (GitHub los usa para sus assets), acotados
+a 3 saltos y con el **destino verificado**: la URL efectiva tiene que tener
+el host declarado o, si el declarado es `github.com`, uno de los hosts de
+assets de GitHub (`codeload.github.com`,
+`objects.githubusercontent.com`,
+`release-assets.githubusercontent.com`). Un espejo propio no hereda esos
+hosts: su redirect a codeload termina en un host no permitido. El digest se
+baja por el mismo camino y se **verifica antes de extraer**: si no coincide
+con el publicado, no se instala (exit `7`). El `VERSION` interno del
+tarball se sigue exigiendo, pero como consistencia — la garantía es el
+digest publicado por el release, no un dato que el propio tarball declara.
+
+La extracción tiene sus cinturones: **dos temporales distintos** — el
+tarball y las listas del script viven en uno, la extracción en otro, así
+que un miembro del tarball que se llame como un archivo scratch del script
+no puede chocar con la redirección propia (la colisión que escribió afuera
+ya se reprodujo una vez); es una **capa de defensa en profundidad**, no una
+garantía que se pueda probar por sí sola: la que bloquea el repro es el
+filtro de tipos. El archivo se **lista antes de extraer** y se aborta si
+trae rutas absolutas, `..` o **miembros especiales de cualquier tipo**:
+symlinks, FIFOs, dispositivos, hardlinks y cualquier otro tipo que no sea
+archivo o directorio. Se extrae con `--no-same-owner --no-same-permissions`,
+y el árbol detectado tiene que ser un directorio real con su ruta bajo el
+temporal (cinturón: los symlinks ya están prohibidos en el archivo).
+
+**El tarball tiene que ser el release**: el `VERSION` de adentro tiene que
+coincidir con el tag o no se instala (es la misma garantía que
+`release.yml` da al publicar). Y **el éxito se prueba contra un árbol
+mínimo**: después de que el `install.sh` del árbol extraído termine en 0 —
+es él quien escribe el prefijo, que preserva tu `shell.json` — se relee el
+`VERSION` del prefijo y se exige el tag, y se cruza contra las rutas que la
+shell necesita para arrancar (`shell.qml`, `Components`, `Modules`,
+`Services`, `shell.json`, `VERSION`) y el marcador; un install.sh que vacía
+el prefijo y escribe el tag no reporta éxito. Si el dueño lo decidió el
+**entorno** (`SHELL_UPDATE_OWNER=self`) y el marcador no declara
+`owner=edition`, el `install.sh` del release corre con `--force` y el
+override termina; si el marcador declara `edition`, no se fuerza y el
+install.sh se niega (exit `8`). El temporal se borra al terminar.
+
+Exit codes:
+
+| Código | Significado |
+| --- | --- |
+| `0` | al día, prerelease no ofrecida, o `--apply` terminado (y el `--dry-run` que informa lo que haría) |
+| `2` | configuración inválida (dueño, URL o prefijo) |
+| `3` | dueño `edition`: actualización denegada |
+| `4` | no se pudo determinar (red, timeout, respuesta sin estado 200, respuesta inválida, prefijo sin versión) |
+| `5` | hay versión nueva (`--check`) |
+| `6` | descarga o URL (también en `--check`, si el redirect de la consulta cae fuera de la lista de hosts) |
+| `7` | `--apply`: archivo inválido o `VERSION` que no coincide con el tag |
+| `8` | `--apply`: falló `install.sh` |
+| `9` | `--apply`: la versión instalada ya es posterior al último release; no se degrada |
+
+El contrato entre repos: la edición declara su dueñez en el marcador
+(`owner=edition` en `.selene-install`) — un estado que ya nadie produce pero
+que el código conserva por completitud —, el instalador deja el marcador y
+lo exige antes de escribir, y `VERSION` es la fuente de verdad del release
+publicado. Selene nunca lee la configuración de otro producto para decidir.
+No confundir con `updatesCommand` (el comando del sistema que corre la
+consola de actualizaciones de la barra) ni con `updateCheck` (el aviso de
+versión).
+
+> Estado: esta política vive en la rama `feat/update-ownership`, que
+> **no se integra** en `main` hasta que el acuerdo de dueñez con MoonArch se decida.
+
 ## Identidad
 
 El nombre que muestra el dashboard, el locale del calendario y las tipografías

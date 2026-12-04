@@ -43,3 +43,34 @@ jobs:
           fi
         env:
           GH_TOKEN: ${{ github.token }}
+
+      # Fase 3.1: el release publica su propio asset con digest — el archive
+      # del tag redirige a codeload con un 302 y el digest es la garantía de
+      # integridad que el release declara, no un dato del propio tarball. El
+      # contenido es el mismo conjunto que instala install.sh (RUNTIME_PATHS),
+      # no el repo entero: tests, diseño y odd/ no viajan.
+      - name: Construir y publicar el asset del release
+        run: |
+          tag="$GITHUB_REF_NAME"
+          work="$(mktemp -d)"
+          mkdir -p "$work/selene-$tag/Components" \
+                   "$work/selene-$tag/Modules" \
+                   "$work/selene-$tag/Services" \
+                   "$work/selene-$tag/scripts"
+          # La lista de abajo tiene que cubrir RUNTIME_PATHS de install.sh y
+          # además el install.sh mismo y scripts/prefix.sh (que él sourcea):
+          # el asset tiene que ser autosuficiente para instalar.
+          # tests/test_update_contracts.py compara esta lista con install.sh.
+          for path in shell.qml Components Modules Services shell.json VERSION install.sh; do
+            cp -R "$path" "$work/selene-$tag/"
+          done
+          cp scripts/prefix.sh "$work/selene-$tag/scripts/"
+          tar --no-same-owner --no-same-permissions \
+              -czf "$work/selene-$tag.tar.gz" -C "$work" "selene-$tag"
+          ( cd "$work" && sha256sum "selene-$tag.tar.gz" > "selene-$tag.tar.gz.sha256" )
+          # --clobber: un re-run del workflow no puede fallar porque el asset
+          # ya existe.
+          gh release upload --clobber "$tag" \
+            "$work/selene-$tag.tar.gz" "$work/selene-$tag.tar.gz.sha256"
+        env:
+          GH_TOKEN: ${{ github.token }}

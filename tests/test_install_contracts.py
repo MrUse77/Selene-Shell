@@ -16,6 +16,22 @@ import tempfile
 import time
 import unittest
 
+
+def read_marker_owner(path: Path) -> str | None:
+    """Parseo real del marcador, alineado con los parsers de los scripts:
+    parte sólo por \\n (un \\r final queda en el valor y hace la línea
+    inválida, igual que en los scripts), exige la línea exactamente
+    `owner=<valor>` y rechaza duplicados y llaves disfrazadas (`xowner=self`).
+    Devuelve el valor de `owner=` o None."""
+    lines = path.read_text(encoding="utf-8").split("\n")
+    hits = [ln.split("=", 1)[1] for ln in lines if ln.lower().startswith("owner=")]
+    assert len(hits) <= 1, f"marcador con owner duplicado: {hits}"
+    if not hits:
+        return None
+    value = hits[0]
+    assert value in ("self", "edition"), f"valor de owner no declarable: {value!r}"
+    return value
+
 ROOT = Path(__file__).resolve().parent.parent
 INSTALL = ROOT / "install.sh"
 UNINSTALL = ROOT / "uninstall.sh"
@@ -327,6 +343,205 @@ class InstallerContracts(unittest.TestCase):
         version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
         self.assertIn("name=selene", content)
         self.assertIn(f"version={version}", content)
+        # Fase 2 (S24): un árbol que instalamos nosotros es nuestro; el
+        # instalador declara quién manda en el marcador que ya genera.
+        self.assertEqual(read_marker_owner(marker), "self",
+                         "la instalación desde cero declara owner=self")
+
+    # ---- Fase 2: dos claves, dos preguntas (S22-S24) ----
+
+    def write_marker(self, owner: str | None = None) -> None:
+        """Un marcador como el que dejaría (o no) una instalación."""
+        self.prefix.mkdir(parents=True, exist_ok=True)
+        lines = ["name=selene\n", "version=0.1.0\n", "installed_at=x\n"]
+        if owner is not None:
+            lines.append(f"owner={owner}\n")
+        (self.prefix / MARKER).write_text("".join(lines), encoding="utf-8")
+
+    def test_fase2_an_edition_marker_is_not_adoptable(self) -> None:
+        """`owner=edition` declara que manda la edición: el instalador se niega
+        exactamente como ante la ausencia del marcador (con `--force` respalda
+        y reemplaza). Un valor que no sea self o edition ya no tiene ese
+        escape: es corrupto (test_r5)."""
+        self.write_marker("edition")
+        (self.prefix / "notas.txt").write_text("no tocar\n", encoding="utf-8")
+
+        result = self.run_script(INSTALL)
+
+        self.assertNotEqual(result.returncode, 0, "owner=edition no se adopta sin más")
+        self.assertIn("--force", result.stderr,
+                      "el rechazo debe nombrar su salida ejecutable")
+        self.assertIn("owner=", result.stderr)
+        self.assertTrue((self.prefix / "notas.txt").exists(),
+                        "no debe mover un árbol que no adopta")
+        self.assertEqual(list(self.prefix.parent.glob("selene.bak.*")), [],
+                         "no debe respaldar un árbol que no adopta")
+
+    def test_fase2_force_adopts_an_edition_marker(self) -> None:
+        """Con --force el respaldo previo se respeta y el árbol se reemplaza;
+        el marcador nuevo queda declarando owner=self."""
+        self.write_marker("edition")
+        (self.prefix / "notas.txt").write_text("respaldar\n", encoding="utf-8")
+
+        result = self.run_script(INSTALL, "--force")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreaterEqual(len(list(self.prefix.parent.glob("selene.bak.*"))), 1,
+                                "el árbol previo tiene que quedar respaldado")
+        self.assertEqual(read_marker_owner(self.prefix / MARKER), "self")
+
+    def test_fase2_a_self_marker_is_adoptable(self) -> None:
+        self.write_marker("self")
+        config = self.prefix / "shell.json"
+        config.write_text('{"themeCommand": "mío"}\n', encoding="utf-8")
+
+        result = self.run_script(INSTALL)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(config.read_text(encoding="utf-8"), '{"themeCommand": "mío"}\n')
+
+    def test_fase2_an_old_marker_without_owner_is_adoptable(self) -> None:
+        """Un marcador viejo, sin clave owner, lo escribió nuestro instalador:
+        se adopta, y la reinstalación lo deja declarando owner=self."""
+        self.write_marker(None)
+        config = self.prefix / "shell.json"
+        config.write_text('{"themeCommand": "viejo"}\n', encoding="utf-8")
+
+        result = self.run_script(INSTALL)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(config.read_text(encoding="utf-8"), '{"themeCommand": "viejo"}\n')
+        self.assertEqual(read_marker_owner(self.prefix / MARKER), "self",
+                         "la reinstalación declara quién manda")
+
+    # ---- Una declaración corrupta no autoriza a nadie (F1/F3) ----
+
+    def test_f1_a_duplicated_owner_marker_is_not_adoptable(self) -> None:
+        """Clave owner duplicada —con el mismo valor o distinto, en cualquier
+        orden— es una declaración corrupta: se niega, y ni siquiera con
+        --force, porque una declaración rota no se puede interpretar."""
+        for lines in (["owner=self", "owner=edition"], ["owner=edition", "owner=self"],
+                      ["owner=self", "owner=self"]):
+            with self.subTest(lines=lines):
+                self.write_marker(None)
+                marker = self.prefix / MARKER
+                marker.write_text("name=selene\nversion=0.1.0\n"
+                                  + "".join(l + "\n" for l in lines), encoding="utf-8")
+                (self.prefix / "notas.txt").write_text("no tocar\n", encoding="utf-8")
+
+                result = self.run_script(INSTALL)
+                self.assertNotEqual(result.returncode, 0, f"{lines} no se adopta")
+                self.assertIn("más de una vez", result.stderr)
+                self.assertIn("reescribí", result.stderr)
+                self.assertTrue((self.prefix / "notas.txt").exists(),
+                                "un marcador corrupto no se toca")
+
+                forced = self.run_script(INSTALL, "--force")
+                self.assertNotEqual(forced.returncode, 0,
+                                    "un marcador corrupto no se adopta ni forzado")
+                self.assertTrue((self.prefix / "notas.txt").exists(),
+                                "el árbol queda intacto")
+
+    def test_f3_a_malformed_owner_line_is_not_adoptable(self) -> None:
+        """Una línea que contenga owner y un "=" sin parsear como
+        owner=<valor> es un marcador roto, no un árbol sin dueño."""
+        for line in ("owner=", "owner =edition", "OWNER=edition"):
+            with self.subTest(line=line):
+                self.write_marker(None)
+                (self.prefix / MARKER).write_text(
+                    f"name=selene\nversion=0.1.0\n{line}\n", encoding="utf-8")
+                (self.prefix / "notas.txt").write_text("no tocar\n", encoding="utf-8")
+
+                result = self.run_script(INSTALL)
+                self.assertNotEqual(result.returncode, 0, f"{line!r} no se adopta")
+                self.assertTrue((self.prefix / "notas.txt").exists(),
+                                "un marcador corrupto no se toca")
+
+    def test_r4_a_bare_owner_line_is_not_adoptable(self) -> None:
+        """R4-001: una línea `owner` sin `=` es corrupta, no un marcador viejo
+        sin dueño: se niega también con --force."""
+        self.write_marker(None)
+        marker = self.prefix / MARKER
+        marker.write_text("name=selene\nversion=0.1.0\nowner\n", encoding="utf-8")
+        (self.prefix / "notas.txt").write_text("no tocar\n", encoding="utf-8")
+
+        for extra in ([], ["--force"]):
+            with self.subTest(extra=extra):
+                result = self.run_script(INSTALL, *extra)
+                self.assertNotEqual(result.returncode, 0,
+                                    "una línea owner suelta es corrupta")
+                self.assertIn("mal formada", result.stderr)
+                self.assertTrue((self.prefix / "notas.txt").exists(),
+                                "el árbol queda intacto")
+
+    # ---- El writer nunca escribe a través del symlink del marcador (R-moon-1) ----
+
+    def test_marker_symlink_target_stays_byte_identical(self) -> None:
+        """Pregunta de MoonArch: cuando el writer reescribe un marcador que era
+        un symlink, ¿sigue el link o reemplaza la entrada? Por construcción el
+        marcador se escribe en $staging/$MARKER (archivo nuevo en directorio
+        nuevo) y el staging se mueve entero; nada escribe con > sobre la ruta
+        final. La prueba: prefijo con el marcador como symlink a un archivo de
+        afuera, install (que lo trata como corrupto y se niega, con o sin
+        --force), y el archivo apuntado queda byte-idéntico."""
+        original = "name=selene\nversion=0.1.0\nowner=self\n"
+        for label, extra in (("sin --force", []), ("con --force", ["--force"])):
+            with self.subTest(run=label):
+                outside = self.home / f"marcador-afuera-{label.replace(' ', '-')}"
+                outside.write_text(original, encoding="utf-8")
+                prefix = self.home / f"p-symlink-{label.replace(' ', '-')}"
+                prefix.mkdir(parents=True)
+                (prefix / "shell.qml").write_text("// árbol\n", encoding="utf-8")
+                (prefix / MARKER).symlink_to(outside)
+
+                result = self.run_script(INSTALL, *extra,
+                                         env={"SELENE_PREFIX": str(prefix)})
+                self.assertNotEqual(result.returncode, 0,
+                                    "un marcador symlink es corrupto: no se adopta")
+                self.assertIn("archivo regular", result.stderr)
+                self.assertEqual(outside.read_text(encoding="utf-8"), original,
+                                 "el archivo apuntado tiene que quedar byte-idéntico")
+
+    # ---- Marcador ilegible: fail-closed en install también (R-moon-2) ----
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0,
+                     "como root, chmod 000 no oculta nada; un directorio del camino "
+                     "sin permiso tampoco valdría para root")
+    def test_an_unreadable_marker_is_refused_by_install(self) -> None:
+        """Si el marcador no se puede leer, no hay declaración de dueño: se
+        niega sin red y sin adopción, también con --force."""
+        self.assertEqual(self.run_script(INSTALL).returncode, 0, "la instalación base pasa")
+        marker = self.prefix / MARKER
+        config = self.prefix / "shell.json"
+        config.write_text('{"themeCommand": "mío"}\n', encoding="utf-8")
+        marker.chmod(0o000)
+
+        for extra in ([], ["--force"]):
+            with self.subTest(extra=extra):
+                result = self.run_script(INSTALL, *extra)
+                self.assertNotEqual(result.returncode, 0,
+                                    "un marcador ilegible no autoriza a nadie")
+                self.assertIn("no se puede leer", result.stderr)
+                self.assertEqual(config.read_text(encoding="utf-8"),
+                                 '{"themeCommand": "mío"}\n',
+                                 "la config queda intacta")
+                self.assertEqual(list(self.prefix.parent.glob("selene.bak.*")), [],
+                                 "sin respaldo: nada se reemplazó")
+
+    def test_r5_an_invalid_owner_value_is_not_adoptable_even_with_force(self) -> None:
+        """R5: owner=banana no es exactamente self ni edition → corrupto, con el
+        mismo diagnóstico en las dos puertas y sin escape --force."""
+        for extra in ([], ["--force"]):
+            with self.subTest(extra=extra):
+                self.write_marker("banana")
+                (self.prefix / "notas.txt").write_text("no tocar\n", encoding="utf-8")
+
+                result = self.run_script(INSTALL, *extra)
+                self.assertNotEqual(result.returncode, 0,
+                                    "banana no se adopta, con o sin --force")
+                self.assertIn('sólo "self" o "edition"', result.stderr)
+                self.assertTrue((self.prefix / "notas.txt").exists(),
+                                "el árbol queda intacto")
 
     def test_uninstall_refuses_a_foreign_directory_that_looks_like_ours(self) -> None:
         foreign = self.home / "ajeno"
