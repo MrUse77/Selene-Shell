@@ -748,6 +748,12 @@ class ReleaseHarness(unittest.TestCase):
         self.assertIn("self", result.stderr)
         self.assertHits([], "un dueño inválido no sale a la red")
 
+    # `chmod 000` no vuelve ilegible un archivo para root, y el CI corre como
+    # root en el contenedor: sin el salteo el test lee el marcador normal, el
+    # script consulta y sale 5, y el assert de exit 2 falla por la razón
+    # equivocada. La clase queda cubierta por las formas no-regulares, que no se
+    # pueden leer ni como root.
+    @unittest.skipIf(os.geteuid() == 0, "root lee el marcador aunque esté en 000")
     def test_s17_an_unreadable_marker_fails_closed(self) -> None:
         """Marcador presente pero ilegible: sin declaración de dueño confiable
         no se consulta nada."""
