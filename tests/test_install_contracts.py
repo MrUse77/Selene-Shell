@@ -475,6 +475,60 @@ class InstallerContracts(unittest.TestCase):
                 self.assertTrue((self.prefix / "notas.txt").exists(),
                                 "el árbol queda intacto")
 
+    # ---- El writer nunca escribe a través del symlink del marcador (R-moon-1) ----
+
+    def test_marker_symlink_target_stays_byte_identical(self) -> None:
+        """Pregunta de MoonArch: cuando el writer reescribe un marcador que era
+        un symlink, ¿sigue el link o reemplaza la entrada? Por construcción el
+        marcador se escribe en $staging/$MARKER (archivo nuevo en directorio
+        nuevo) y el staging se mueve entero; nada escribe con > sobre la ruta
+        final. La prueba: prefijo con el marcador como symlink a un archivo de
+        afuera, install (que lo trata como corrupto y se niega, con o sin
+        --force), y el archivo apuntado queda byte-idéntico."""
+        original = "name=selene\nversion=0.1.0\nowner=self\n"
+        for label, extra in (("sin --force", []), ("con --force", ["--force"])):
+            with self.subTest(run=label):
+                outside = self.home / f"marcador-afuera-{label.replace(' ', '-')}"
+                outside.write_text(original, encoding="utf-8")
+                prefix = self.home / f"p-symlink-{label.replace(' ', '-')}"
+                prefix.mkdir(parents=True)
+                (prefix / "shell.qml").write_text("// árbol\n", encoding="utf-8")
+                (prefix / MARKER).symlink_to(outside)
+
+                result = self.run_script(INSTALL, *extra,
+                                         env={"SELENE_PREFIX": str(prefix)})
+                self.assertNotEqual(result.returncode, 0,
+                                    "un marcador symlink es corrupto: no se adopta")
+                self.assertIn("archivo regular", result.stderr)
+                self.assertEqual(outside.read_text(encoding="utf-8"), original,
+                                 "el archivo apuntado tiene que quedar byte-idéntico")
+
+    # ---- Marcador ilegible: fail-closed en install también (R-moon-2) ----
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0,
+                     "como root, chmod 000 no oculta nada; un directorio del camino "
+                     "sin permiso tampoco valdría para root")
+    def test_an_unreadable_marker_is_refused_by_install(self) -> None:
+        """Si el marcador no se puede leer, no hay declaración de dueño: se
+        niega sin red y sin adopción, también con --force."""
+        self.assertEqual(self.run_script(INSTALL).returncode, 0, "la instalación base pasa")
+        marker = self.prefix / MARKER
+        config = self.prefix / "shell.json"
+        config.write_text('{"themeCommand": "mío"}\n', encoding="utf-8")
+        marker.chmod(0o000)
+
+        for extra in ([], ["--force"]):
+            with self.subTest(extra=extra):
+                result = self.run_script(INSTALL, *extra)
+                self.assertNotEqual(result.returncode, 0,
+                                    "un marcador ilegible no autoriza a nadie")
+                self.assertIn("no se puede leer", result.stderr)
+                self.assertEqual(config.read_text(encoding="utf-8"),
+                                 '{"themeCommand": "mío"}\n',
+                                 "la config queda intacta")
+                self.assertEqual(list(self.prefix.parent.glob("selene.bak.*")), [],
+                                 "sin respaldo: nada se reemplazó")
+
     def test_uninstall_refuses_a_foreign_directory_that_looks_like_ours(self) -> None:
         foreign = self.home / "ajeno"
         foreign.mkdir()

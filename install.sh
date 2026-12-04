@@ -84,12 +84,13 @@ PREFIX="$(validate_prefix "$PREFIX" "$HOME")" || exit 1
 # ---- Marcador corrupto: error de configuración, antes de cualquier rama ----
 # Un marcador corrupto no autoriza a nadie, ni siquiera con --force: hoy la
 # rama de prefijo ajeno con --force reemplazaba un árbol cuyo marcador no era
-# un archivo regular, contradiciendo el contrato. El diagnóstico es el mismo
-# que el de update.sh.
-if { [ -e "$PREFIX/$MARKER" ] || [ -L "$PREFIX/$MARKER" ]; } && ! [ -f "$PREFIX/$MARKER" ]; then
-    die "el marcador $PREFIX/$MARKER existe pero no es un archivo regular legible: dejá una línea name=selene y una owner=self|edition, o borralo"
-fi
-if [ -f "$PREFIX/$MARKER" ]; then
+# un archivo regular, contradiciendo el contrato. Un symlink tampoco es un
+# archivo regular —aunque apunte a un marcador válido, y aunque esté roto—.
+# El diagnóstico es el mismo que el de update.sh.
+if { [ -e "$PREFIX/$MARKER" ] || [ -L "$PREFIX/$MARKER" ]; }; then
+    if [ -L "$PREFIX/$MARKER" ] || ! [ -f "$PREFIX/$MARKER" ]; then
+        die "el marcador $PREFIX/$MARKER existe pero no es un archivo regular (¿symlink, directorio, FIFO?): dejá un archivo regular con una línea name=selene y una owner=self|edition, o borralo"
+    fi
     marker_validate "$PREFIX/$MARKER"
 fi
 

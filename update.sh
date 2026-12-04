@@ -30,7 +30,8 @@ usage() {
     printf 'No descarga el árbol, no extrae, no ejecuta ni escribe el prefijo:\n'
     printf 'instalar sigue siendo trabajo de install.sh.\n\n'
     printf 'Dueño del árbol: SHELL_UPDATE_OWNER → "owner=" de %s → self\n' "$MARKER"
-    printf '  edition   árbol de la edición de MoonArch: se niega con exit 3, sin red\n\n'
+    printf 'Sin marcador no se sabe quién manda: se lo trata como de la edición\n'
+    printf '(exit 3); un marcador sin clave owner es viejo y es self (S24).\n\n'
     printf 'URL de releases: SHELL_UPDATE_URL →\n  %s\n' "$DEFAULT_URL"
     printf "Sólo https://, sin userinfo y sin redirects (--proto '=https',\n"
     printf '%s\n' '--max-redirs 0, tope de tamaño): un 302 no se sigue. El path'
@@ -97,8 +98,10 @@ marker_validate() {
 # el entorno ganando sobre el marcador y decidiendo si no hay marcador.
 check_owner() {
     if { [ -e "$PREFIX/$MARKER" ] || [ -L "$PREFIX/$MARKER" ]; }; then
-        if ! [ -f "$PREFIX/$MARKER" ]; then
-            die "el marcador $PREFIX/$MARKER existe pero no es un archivo regular legible: dejá una línea name=selene y una owner=self|edition, o borralo"
+        if [ -L "$PREFIX/$MARKER" ] || ! [ -f "$PREFIX/$MARKER" ]; then
+            # Fase 3: un symlink no es un archivo regular —aunque apunte a un
+            # marcador válido, y aunque esté roto—: el marcador es corrupto.
+            die "el marcador $PREFIX/$MARKER existe pero no es un archivo regular (¿symlink, directorio, FIFO?): dejá un archivo regular con una línea name=selene y una owner=self|edition, o borralo"
         fi
         marker_validate "$PREFIX/$MARKER"
     elif [ -z "${SHELL_UPDATE_OWNER:-}" ]; then
@@ -172,10 +175,17 @@ installed_version() {
     I_MAJOR="$V_MAJOR"; I_MINOR="$V_MINOR"; I_PATCH="$V_PATCH"; I_SUFFIX="$V_SUFFIX"
 }
 # Último tag publicado, patrón de Services/UpdateCheck.qml: deja en TAG y
-# P_*, o termina con 4 — red, respuesta sin tag_name o tag raro no son "actualizá".
+# P_*, o termina con 4 — red, respuesta sin tag_name o tag raro no son
+# "actualizá". curl -f no falla en 3xx, así que el código HTTP se verifica:
+# un 302 —aun con cuerpo JSON— no se usa.
 fetch_tag() {
-    payload="$(curl -fsS --proto '=https' --max-redirs 0 --max-filesize 52428800 --max-time 8 -H 'Accept: application/vnd.github+json' "$1" 2>/dev/null)" \
+    payload="$(curl -fsS --proto '=https' --max-redirs 0 --max-filesize 52428800 --max-time 8 -w '\n%{http_code}' -H 'Accept: application/vnd.github+json' "$1" 2>/dev/null)" \
         || fail "no se pudo consultar $1 (curl salió con $?)"
+    code="${payload##*
+}"
+    payload="${payload%
+*}"
+    [ "$code" = "200" ] || fail "la respuesta de $1 no es 200 (código $code): un redirect no se sigue ni se usa"
     [ -n "$payload" ] || fail "la respuesta de $1 está vacía"
     tag="$(printf '%s\n' "$payload" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
     [ -n "$tag" ] || fail "la respuesta de $1 no tiene un tag_name"

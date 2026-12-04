@@ -216,13 +216,16 @@ S16. **Un solo trabajo.** `update.sh` consulta la última versión publicada y l
      escribe el prefijo. Se eliminan `--apply`, `--dry-run`, el tarball, la
      extracción y los exit codes 6, 7, 8 y 9.
 
-S17. **Sin parseo de JSON.** Ningún dato se lee de `shell.json`: un escáner de
-     texto sobre JSON tiene una familia infinita de bypasses — se cerraron el
-     multilínea y después el escape `\u0075`. El dueño sale de
-     `SHELL_UPDATE_OWNER` → la línea `owner=` de `$PREFIX/.selene-install` →
-     `self`. Un valor presente que no sea exactamente `self` o `edition` es error
-     de configuración: exit `2`, sin red. La URL sale de `SHELL_UPDATE_URL` o del
-     default; tampoco de JSON.
+S17. **Sin parseo de JSON.** `[supersede parcial: S23 (Fase 2) reemplaza la
+     cola de esta cadena — sin marcador el dueño es `edition` y un marcador
+     sin clave `owner` es `self`; y la corrupción del marcador se detecta
+     siempre, con entorno o sin él (L10/R3-001).]` Ningún dato se lee de
+     `shell.json`: un escáner de texto sobre JSON tiene una familia infinita
+     de bypasses — se cerraron el multilínea y después el escape `\u0075`. El
+     dueño sale de `SHELL_UPDATE_OWNER` → la línea `owner=` de
+     `$PREFIX/.selene-install` → `self`. Un valor presente que no sea
+     exactamente `self` o `edition` es error de configuración: exit `2`, sin
+     red. La URL sale de `SHELL_UPDATE_URL` o del default; tampoco de JSON.
 
 S18. **Sin redirects.** La consulta usa `--proto '=https' --max-redirs 0`, rechaza
      userinfo en la URL y acota el tamaño de la respuesta. Un 302 no se sigue,

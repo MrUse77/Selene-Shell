@@ -93,8 +93,9 @@ class TheArtifact(unittest.TestCase):
         self.assertNotRegex(source, r"\|\s*(ba)?sh\b")
         # Cota puesta por el propio autor (no por el spec): que el artefacto no
         # vuelva a crecer sin querer. Las guardas fail-closed de F1-F3 la
-        # subieron de 200 a este tope.
-        self.assertLessEqual(len(source.splitlines()), 240,
+        # subieron de 200 a 240; el chequeo del código HTTP y la guarda de
+        # symlinks del marcador la subieron de 240 a este tope.
+        self.assertLessEqual(len(source.splitlines()), 260,
                              "update.sh no tiene que volver a engordar")
 
     def test_s17_the_policy_does_not_live_in_shell_json(self) -> None:
@@ -114,7 +115,7 @@ class TheArtifact(unittest.TestCase):
         readme = read("README.md")
         for needle in ("update.sh", "--check", "SHELL_UPDATE_OWNER", "SHELL_UPDATE_URL",
                        ".selene-install", "VERSION", "edition", "no se integra",
-                       "reescribí la línea"):
+                       "reescribí la línea", "sin comentarios"):
             self.assertIn(needle, readme, f"el README no documenta {needle!r}")
         for removed in ("updateOwner", "updateUrl"):
             self.assertNotIn(removed, readme, f"el README todavía documenta {removed!r}")
@@ -141,16 +142,21 @@ class _ReleaseHandler(SimpleHTTPRequestHandler):
 
 
 class _RedirectingHandler(_ReleaseHandler):
-    """Servidor que responde el API con un 302 real hacia otro path: si el
-    cliente lo sigue, el hit queda registrado y la prueba lo ve."""
+    """Servidor que responde el API con un 302 real hacia otro path y con
+    cuerpo JSON: como curl -f no falla en 3xx, un cuerpo así se usaría como
+    respuesta válida si el código no se verificara. Si el cliente lo sigue,
+    el hit queda registrado y la prueba lo ve."""
 
     def do_GET(self) -> None:
         _ReleaseHandler.hits.append(self.path)
         if "/releases/latest" in self.path:
             port = self.server.server_address[1]  # type: ignore[attr-defined]
+            body = b'{"tag_name": "v9.9.9"}\n'
             self.send_response(302)
             self.send_header("Location", f"https://127.0.0.1:{port}/elsewhere/evil.json")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
+            self.wfile.write(body)
             return
         SimpleHTTPRequestHandler.do_GET(self)
 
@@ -178,10 +184,12 @@ class ReleaseHarness(unittest.TestCase):
         self.addCleanup(self.stop_server)
         _ReleaseHandler.hits = []
 
-        # El entorno del sandbox no hereda las claves de la política ni proxies:
-        # si quien corre los tests las tiene puestas, un valor filtrado mentiría.
+        # El entorno del sandbox no hereda las claves de la política, proxies
+        # ni bundles de CA: con un CURL_CA_BUNDLE corporativo la suite se
+        # pondría roja por razones ajenas a los tests (hallazgo d).
         env = {k: v for k, v in os.environ.items()
-               if k not in ("SELENE_PREFIX", "SHELL_UPDATE_OWNER", "SHELL_UPDATE_URL")
+               if k not in ("SELENE_PREFIX", "SHELL_UPDATE_OWNER", "SHELL_UPDATE_URL",
+                            "CURL_CA_BUNDLE")
                and not k.lower().endswith("_proxy")}
         env.update({
             "HOME": str(self.home),
@@ -190,6 +198,79 @@ class ReleaseHarness(unittest.TestCase):
             "SELENE_PREFIX": str(self.prefix),
         })
         self.env = env
+
+    def corrupt_marker_forms(self) -> list[tuple[str, object, str]]:
+        """Las formas corruptas del marcador, con la frase de diagnóstico común
+        a las dos puertas. Un marcador corrupto es un error de configuración,
+        no una declaración de dueño."""
+        sandbox = self.sandbox
+
+        def dir_marker(p: Path) -> None:
+            p.mkdir()
+
+        def fifo_marker(p: Path) -> None:
+            os.mkfifo(p)
+
+        def devnull_marker(p: Path) -> None:
+            p.symlink_to("/dev/null")
+
+        def valid_target_marker(p: Path) -> None:
+            # el objetivo es un archivo de marcador perfectamente válido
+            target = sandbox / "dueno-valido"
+            target.parent.mkdir(exist_ok=True)
+            target.write_text("name=selene\nversion=0.1.0\nowner=self\n",
+                              encoding="utf-8")
+            p.symlink_to(target)
+
+        def broken_symlink_marker(p: Path) -> None:
+            p.symlink_to(sandbox / "no-existe")
+
+        def dup(p: Path) -> None:
+            p.write_text("name=selene\nversion=0.1.0\nowner=self\nowner=edition\n",
+                         encoding="utf-8")
+
+        def dup_reversed(p: Path) -> None:
+            p.write_text("name=selene\nversion=0.1.0\nowner=edition\nowner=self\n",
+                         encoding="utf-8")
+
+        def crlf(p: Path) -> None:
+            p.write_bytes(b"name=selene\r\nversion=0.1.0\r\nowner=self\r\n")
+
+        def trailing_space(p: Path) -> None:
+            p.write_text("name=selene\nversion=0.1.0\nowner=self \n", encoding="utf-8")
+
+        def xowner(p: Path) -> None:
+            p.write_text("name=selene\nversion=0.1.0\nxowner=self\n", encoding="utf-8")
+
+        def equals_in_value(p: Path) -> None:
+            p.write_text("name=selene\nversion=0.1.0\nowner=self=x\n", encoding="utf-8")
+
+        def comment(p: Path) -> None:
+            p.write_text("name=selene\nversion=0.1.0\n# owner=edition to lock\n",
+                         encoding="utf-8")
+
+        def bom(p: Path) -> None:
+            p.write_bytes(b"\xef\xbb\xbfname=selene\nversion=0.1.0\nowner=self\n")
+
+        def no_name(p: Path) -> None:
+            p.write_text("version=0.1.0\nowner=self\n", encoding="utf-8")
+
+        return [
+            ("directorio", dir_marker, "archivo regular"),
+            ("fifo", fifo_marker, "archivo regular"),
+            ("devnull", devnull_marker, "archivo regular"),
+            ("symlink a archivo válido", valid_target_marker, "archivo regular"),
+            ("symlink roto", broken_symlink_marker, "archivo regular"),
+            ("duplicada (self, edition)", dup, "más de una vez"),
+            ("duplicada (edition, self)", dup_reversed, "más de una vez"),
+            ("crlf", crlf, "name=selene"),
+            ("owner=self con espacio final", trailing_space, "mal formada"),
+            ("xowner=", xowner, "mal formada"),
+            ("owner=self=x", equals_in_value, "mal formada"),
+            ("comentario con owner", comment, "mal formada"),
+            ("bom", bom, "name=selene"),
+            ("sin name=selene", no_name, "name=selene"),
+        ]
 
     # ---- Servidor falso (TLS con certificado propio, sin red real) ----
 
@@ -621,47 +702,7 @@ class ReleaseHarness(unittest.TestCase):
         configuración, no una declaración de dueño."""
         self.start_server()
         self.set_release_tag("v0.2.0")
-
-        def dir_marker(p: Path) -> None:
-            p.mkdir()
-
-        def fifo_marker(p: Path) -> None:
-            os.mkfifo(p)
-
-        def devnull_marker(p: Path) -> None:
-            p.symlink_to("/dev/null")
-
-        def dup(p: Path) -> None:
-            p.write_text("name=selene\nversion=0.1.0\nowner=self\nowner=edition\n",
-                         encoding="utf-8")
-
-        def dup_reversed(p: Path) -> None:
-            p.write_text("name=selene\nversion=0.1.0\nowner=edition\nowner=self\n",
-                         encoding="utf-8")
-
-        def crlf(p: Path) -> None:
-            p.write_bytes(b"name=selene\r\nversion=0.1.0\r\nowner=self\r\n")
-
-        def trailing_space(p: Path) -> None:
-            p.write_text("name=selene\nversion=0.1.0\nowner=self \n", encoding="utf-8")
-
-        def xowner(p: Path) -> None:
-            p.write_text("name=selene\nversion=0.1.0\nxowner=self\n", encoding="utf-8")
-
-        def no_name(p: Path) -> None:
-            p.write_text("version=0.1.0\nowner=self\n", encoding="utf-8")
-
-        forms = [
-            ("directorio", dir_marker, "archivo regular"),
-            ("fifo", fifo_marker, "archivo regular"),
-            ("devnull", devnull_marker, "archivo regular"),
-            ("duplicada (self, edition)", dup, "más de una vez"),
-            ("duplicada (edition, self)", dup_reversed, "más de una vez"),
-            ("crlf", crlf, "name=selene"),
-            ("owner=self con espacio final", trailing_space, "mal formada"),
-            ("xowner=", xowner, "mal formada"),
-            ("sin name=selene", no_name, "name=selene"),
-        ]
+        forms = self.corrupt_marker_forms()
         for form, build, phrase in forms:
             with self.subTest(form=form):
                 prefix = self.sandbox / f"prefijo-{form.replace(' ', '-')}"
@@ -736,13 +777,7 @@ class ReleaseHarness(unittest.TestCase):
         def no_name(p: Path) -> None:
             p.write_text("version=0.1.0\nowner=self\n", encoding="utf-8")
 
-        forms = [
-            ("directorio", dir_marker, "archivo regular"),
-            ("fifo", fifo_marker, "archivo regular"),
-            ("duplicada", dup, "más de una vez"),
-            ("owner suelto", bare_owner, "mal formada"),
-            ("sin name=selene", no_name, "name=selene"),
-        ]
+        forms = self.corrupt_marker_forms()
         for form, build, phrase in forms:
             for env_owner in ("self", "edition"):
                 with self.subTest(form=form, env=env_owner):
@@ -878,7 +913,7 @@ class ReleaseHarness(unittest.TestCase):
         result = self.run_update("--help")
         self.assertEqual(result.returncode, EXIT_OK, result.stderr)
         for needle in ("--check", "SHELL_UPDATE_OWNER", "SHELL_UPDATE_URL",
-                       ".selene-install", "install.sh", "edition"):
+                       ".selene-install", "install.sh", "edition", "Sin marcador"):
             self.assertIn(needle, result.stdout, f"la ayuda tiene que documentar {needle}")
         self.assertNotIn("updateOwner", result.stdout,
                          "la ayuda no documenta claves que ya no existen")

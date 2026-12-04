@@ -195,11 +195,17 @@ ante la ausencia del marcador (con `--force` respalda y reemplaza).
 **Un marcador corrupto es un error de configuración, no una declaración de
 dueño — y las dos puertas se niegan igual: `update.sh` con exit `2` y sin
 red; `install.sh` aun con `--force`.** Es corrupto un marcador que exista y
-no sea un archivo regular (directorio, FIFO, symlink a `/dev/null`); que no
-declare `name=selene` (falta, o CRLF/BOM que rompen la línea); que declare
-`owner=` más de una vez; o que tenga una línea de dueño que no parsea como
-`owner=<valor no vacío>` (`owner=` vacía, `owner =` con espacio, `OWNER=` en
-mayúsculas, `xowner=` disfrazada, tab, CR, `=` en el valor, bytes no-ASCII).
+no sea un archivo regular — **cualquier symlink cuenta** (a `/dev/null`,
+roto, o a un archivo con un marcador válido: no se sigue el enlace), igual
+que un directorio o un FIFO —; que no declare `name=selene` (falta, BOM, o
+CRLF que rompen la línea); que declare `owner=` más de una vez; que tenga
+una línea de dueño que no parsea como `owner=<valor no vacío>` (`owner=`
+vacía, `owner =` con espacio, `OWNER=` en mayúsculas, `xowner=` disfrazada,
+tab, CR, `=` en el valor, bytes no-ASCII); o que tenga comentarios o
+anotaciones que contengan `owner`: **el marcador es un archivo `clave=valor`
+estricto, sin comentarios** — una línea `# owner=edition to lock` lo vuelve
+corrupto, porque el escaneo ve `owner` aunque la línea esté comentada y
+preferimos fallar a adivinar.
 `update.sh` termina con:
 
 ```text
@@ -223,7 +229,9 @@ este repo (`repos/MrUse77/Selene-Shell/releases/latest`): un espejo puede
 cambiar el host, no el repo — el mismo criterio de prefijo confiable que el
 aviso de versión. La consulta corre con `--proto '=https'`, `--max-redirs 0`
 y tope de tamaño, rechaza userinfo (`@` antes del host) y **no sigue un
-302**: lo que lee viene del host declarado o no lo lee. El tag sale del campo
+302**: y como `curl -f` no falla en 3xx, se exige una respuesta `200` — un
+302 con cuerpo JSON no se usa como respuesta. Lo que lee viene del host
+declarado o no lo lee. El tag sale del campo
 `tag_name` (parseo acotado, sin `jq`) y tiene que tener forma
 `v<n>.<n>.<n>` con sufijo opcional, con los componentes acotados a nueve
 dígitos antes de comparar; una prerelease publicada nunca se ofrece, igual
