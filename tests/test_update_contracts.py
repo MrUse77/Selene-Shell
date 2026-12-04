@@ -490,6 +490,11 @@ class ReleaseHarness(unittest.TestCase):
             (wrapper / runtime).mkdir()
         (wrapper / "scripts").mkdir()
         shutil.copy2(PREFIX_SH, wrapper / "scripts" / "prefix.sh")
+        # El árbol del release trae el ciclo completo: install.sh exige que
+        # existan todas las RUNTIME_PATHS, y update.sh y uninstall.sh sourcean
+        # scripts/prefix.sh desde su propio directorio.
+        for cycle in ("update.sh", "uninstall.sh"):
+            shutil.copy2(ROOT / cycle, wrapper / cycle)
         if install_body is None:
             shutil.copy2(INSTALL, wrapper / "install.sh")
         else:
@@ -643,6 +648,39 @@ class ReleaseHarness(unittest.TestCase):
         result = self.run_update(SHELL_UPDATE_OWNER="edition", SHELL_UPDATE_URL=self.api_url)
         self.assertEqual(result.returncode, EXIT_DENIED_EDITION, result.stderr)
         self.assertHits([])
+
+    def test_the_installed_tree_carries_its_own_updater(self) -> None:
+        """El ciclo viaja con la instalación: una máquina con Selene instalada
+        tiene que poder actualizarse sin un clon del repo. Sin esto, «se
+        actualiza sola» no es alcanzable desde una instalación."""
+        shutil.rmtree(self.prefix)
+        result = subprocess.run(
+            ["bash", str(INSTALL)],
+            capture_output=True, text=True, env=self.env, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        installed_update = self.prefix / "update.sh"
+        self.assertTrue(installed_update.exists(), "el árbol instalado no trae update.sh")
+        self.assertTrue(os.access(installed_update, os.X_OK), "update.sh no es ejecutable")
+        # update.sh sourcea scripts/prefix.sh desde su propio directorio
+        self.assertTrue((self.prefix / "scripts" / "prefix.sh").exists(),
+                        "falta scripts/prefix.sh: update.sh no podría arrancar")
+        self.assertTrue((self.prefix / "uninstall.sh").exists(),
+                        "el árbol instalado no trae uninstall.sh")
+
+        # Y el del prefijo funciona: llega a comparar, no muere por no
+        # encontrarse a sí mismo ni por un prefijo que no reconoce.
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        run = subprocess.run(
+            ["sh", str(installed_update), "--check"],
+            capture_output=True, text=True, timeout=60,
+            env={**self.env, "SHELL_UPDATE_URL": self.api_url,
+                 "CURL_CA_BUNDLE": str(self.cert)},
+        )
+        self.assertIn(run.returncode, (EXIT_OK, EXIT_NEW_VERSION), run.stderr)
+        self.assertNotIn("no es un archivo", run.stderr)
 
     def test_s24_a_tree_installed_by_install_sh_stays_updatable(self) -> None:
         """El caso que ata S24: un árbol instalado por nuestro install.sh queda

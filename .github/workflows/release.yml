@@ -61,10 +61,9 @@ jobs:
           # además el install.sh mismo y scripts/prefix.sh (que él sourcea):
           # el asset tiene que ser autosuficiente para instalar.
           # tests/test_update_contracts.py compara esta lista con install.sh.
-          for path in shell.qml Components Modules Services shell.json VERSION install.sh; do
+          for path in shell.qml Components Modules Services shell.json VERSION install.sh update.sh uninstall.sh scripts; do
             cp -R "$path" "$work/selene-$tag/"
           done
-          cp scripts/prefix.sh "$work/selene-$tag/scripts/"
           tar --no-same-owner --no-same-permissions \
               -czf "$work/selene-$tag.tar.gz" -C "$work" "selene-$tag"
           ( cd "$work" && sha256sum "selene-$tag.tar.gz" > "selene-$tag.tar.gz.sha256" )
