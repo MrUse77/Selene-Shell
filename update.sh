@@ -23,12 +23,21 @@ DEFAULT_URL="https://api.github.com/repos/$REPO_PATH/releases/latest"
 
 die() { printf 'error: %s\n' "$*" >&2; exit 2; }   # configuración inválida
 fail() { printf 'error: %s\n' "$*" >&2; exit 4; }  # no se pudo determinar
+fail6() { printf 'error: %s\n' "$*" >&2; exit 6; } # --apply: descarga o URL
+die7() { printf 'error: %s\n' "$*" >&2; exit 7; }  # --apply: archivo inválido
+info() { printf '  %s\n' "$*"; }
 
 usage() {
-    printf 'uso: %s [--check]\n\n' "$(basename "$0")"
+    printf 'uso: %s [--check] [--apply] [--apply --dry-run]\n\n' "$(basename "$0")"
     printf 'Consulta la última versión publicada y la compara con la instalada.\n'
     printf 'No descarga el árbol, no extrae, no ejecuta ni escribe el prefijo:\n'
     printf 'instalar sigue siendo trabajo de install.sh.\n\n'
+    printf 'Modos:\n'
+    printf '  --check (default)  consulta y compara; reporta, no toca nada\n'
+    printf '  --apply            descarga el tarball del release, lo verifica y\n'
+    printf '                     deja la escritura en install.sh de ese árbol\n'
+    printf '  --dry-run          con --apply: informa lo que haría, sin bajar ni\n'
+    printf '                     extraer nada\n\n'
     printf 'Dueño del árbol: SHELL_UPDATE_OWNER → "owner=" de %s → self\n' "$MARKER"
     printf 'Sin marcador no se sabe quién manda: se lo trata como de la edición\n'
     printf '(exit 3); un marcador sin clave owner es viejo y es self (S24).\n\n'
@@ -36,9 +45,10 @@ usage() {
     printf "Sólo https://, sin userinfo y sin redirects (--proto '=https',\n"
     printf '%s\n' '--max-redirs 0, tope de tamaño): un 302 no se sigue. El path'
     printf 'es el de este repo: el espejo cambia el host, no el repo.\n\n'
-    printf 'Exit codes: 0 al día (o divergencia declarada, o prerelease no ofrecida)\n'
-    printf '· 2 configuración inválida · 3 dueño edition denegado · 4 no se pudo\n'
-    printf 'determinar · 5 hay versión nueva · prefijo por defecto: %s\n\n' "$PREFIX"
+    printf 'Exit codes: 0 al día/aplicado · 2 configuración inválida · 3 dueño\n'
+    printf 'edition denegado · 4 no se pudo determinar · 5 hay versión nueva ·\n'
+    printf '6 descarga o URL · 7 archivo inválido o VERSION que no coincide ·\n'
+    printf '8 falló install.sh · 9 instalada adelante · prefijo: %s\n\n' "$PREFIX"
     exit 0
 }
 # El marcador se parte por "=" con read -r, sin regex: imprime el valor de la
@@ -147,6 +157,27 @@ resolve_url() {
     fi
     URL="$url"
 }
+# El host que sirve los archivos: GitHub tiene la API en api.github.com y los
+# tarballs en github.com; un espejo sirve los dos en el mismo host, así que al
+# host declarado sólo se le quita el prefijo "api." si lo tiene.
+mirror_host() {
+    host="${URL#https://}"
+    host="${host%%/*}"
+    case "$host" in
+        api.*) host="${host#api.}" ;;
+    esac
+    printf '%s\n' "$host"
+}
+
+# S28: la ruta del tarball sale de una plantilla fija con el tag ya validado
+# (forma v?<n>.<n>.<n>[-sufijo acotado], sin /, espacios ni =): no puede
+# escaparse. La garantía documentada es "sin redirects + plantilla fija + tag
+# validado" — no una "expectativa independiente", que fue una promesa falsa
+# cuando se implementó comparando la misma expresión dos veces.
+tarball_url() {
+    TARBALL_URL="https://$(mirror_host)/$REPO_PATH/archive/refs/tags/$TAG.tar.gz"
+}
+
 # El prefijo se valida igual que en los hermanos, antes del portón: un
 # prefijo inválido es error de configuración; ambas cosas son locales.
 use_prefix() {
@@ -159,7 +190,15 @@ use_prefix() {
 # compara, pero la estable reemplaza a su rc.
 parse_version() {
     V_SUFFIX=""; v="${1#v}"
-    case "$v" in *-*) V_SUFFIX="${v#*-}"; v="${v%%-*}" ;; esac
+    case "$v" in *-*)
+        V_SUFFIX="${v#*-}"
+        # S28: el sufijo entra en la URL del tarball (plantilla fija): sin /,
+        # espacios, ?, #, = ni bytes raros. Un tag que no cumple es respuesta
+        # inválida (exit 4), no una descarga.
+        case "$V_SUFFIX" in *[!A-Za-z0-9._+~-]*) return 1 ;; esac
+        v="${v%%-*}"
+        ;;
+    esac
     case "$v" in ""|*[!0-9.]*) return 1 ;; esac
     old_ifs=$IFS; IFS=.; set -- $v; IFS=$old_ifs
     [ "$#" -eq 3 ] || return 1
@@ -247,12 +286,161 @@ cmd_check() {
     esac
 }
 
+cmd_apply() {
+    use_prefix
+    check_owner
+    resolve_url
+    installed_version
+    fetch_tag "$URL"
+
+    if [ -n "$P_SUFFIX" ]; then
+        printf 'El último release (%s) es una prerelease: no se aplica (misma política\n' "$TAG"
+        printf 'que el aviso de versión).\n'
+        exit 0
+    fi
+
+    # S27: la comparación contra la instalada va antes de descargar. Nunca se
+    # degrada ni se reinstala por reinstalar.
+    compare_published_installed
+    case "$CMP" in
+        igual)
+            printf 'Selene %s: ya está al día (último release: %s); no se descarga nada.\n' "$INSTALLED" "$TAG"
+            exit 0
+            ;;
+        menor)
+            printf 'Selene %s ya está en una versión posterior al último release (%s):\n' "$INSTALLED" "$TAG" >&2
+            printf '  el árbol no se degrada nunca; para volver atrás, reinstalá a mano\n' >&2
+            exit 9
+            ;;
+        mayor) ;;
+    esac
+
+    tarball_url
+
+    if [ "$DRY_RUN" = 1 ]; then
+        printf 'Se aplicaría (dry-run):\n'
+        info "tarball: $TARBALL_URL"
+        info "tag: $TAG (instalada: $INSTALLED)"
+        info "después: SELENE_PREFIX=$PREFIX bash <árbol extraído>/install.sh"
+        exit 0
+    fi
+
+    # S29: dos temporales distintos. El tarball y las listas del script viven
+    # en el scratch; la extracción, en el otro. Un miembro del tarball llamado
+    # como un archivo scratch ya no puede chocar con la redirección propia
+    # (la ruta de ejecución de código que ya se reprodujo).
+    scratch="$(mktemp -d)" || fail6 "no se pudo crear el directorio scratch"
+    extract="$(mktemp -d)" || fail6 "no se pudo crear el directorio de extracción"
+    trap 'rm -rf "$scratch" "$extract"' EXIT
+
+    # S28: igual que el API, la descarga exige 200 — curl -f no falla en 3xx
+    # y un 302 con cuerpo gzip válido se extraería.
+    code="$(curl -fsS --proto '=https' --max-redirs 0 --max-filesize 52428800 --max-time 60 -w '%{http_code}' -o "$scratch/tarball.tar.gz" "$TARBALL_URL" 2>/dev/null)" \
+        || fail6 "no se pudo descargar $TARBALL_URL (curl salió con $?)"
+    [ "$code" = "200" ] || fail6 "la descarga de $TARBALL_URL no es 200 (código $code): un redirect no se usa y no se extrae nada"
+    if ! tar -tzf "$scratch/tarball.tar.gz" > "$scratch/miembros.list" 2>/dev/null; then
+        fail6 "el tarball de $TARBALL_URL no se pudo leer (¿descarga corrupta?)"
+    fi
+    if ! tar -tvzf "$scratch/tarball.tar.gz" > "$scratch/tipos.list" 2>/dev/null; then
+        fail6 "el tarball de $TARBALL_URL no se pudo listar (¿descarga corrupta?)"
+    fi
+
+    # S30: miembros absolutos, con ".." o symlinks (cualquiera) no se extraen.
+    while IFS= read -r member; do
+        [ -n "$member" ] || continue
+        case "$member" in
+            /*) die7 "el tarball de $TARBALL_URL trae una ruta absoluta ($member): no se extrae nada" ;;
+            ..|../*|*/..|*/../*) die7 "el tarball de $TARBALL_URL trepa con \"..\" ($member): no se extrae nada" ;;
+        esac
+    done < "$scratch/miembros.list"
+    while IFS= read -r listing; do
+        [ -n "$listing" ] || continue
+        perms="${listing%% *}"
+        case "$perms" in
+            l*) die7 "el tarball de $TARBALL_URL trae un symlink (${listing#"$perms" }): no se extraen links" ;;
+        esac
+    done < "$scratch/tipos.list"
+
+    if ! tar --no-same-owner --no-same-permissions -xzf "$scratch/tarball.tar.gz" -C "$extract"; then
+        fail6 "el tarball de $TARBALL_URL no se pudo extraer (¿descarga corrupta?)"
+    fi
+
+    # S30: el árbol es un directorio real, no un symlink, y su ruta queda bajo
+    # el temporal de extracción.
+    find "$extract" -mindepth 1 -maxdepth 1 -type d > "$scratch/dirs.list"
+    tree=""
+    while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        if [ -z "$tree" ]; then
+            tree="$entry"
+        else
+            tree="$extract"
+            break
+        fi
+    done < "$scratch/dirs.list"
+    [ -n "$tree" ] || tree="$extract"
+    if [ -L "$tree" ]; then
+        die7 "la raíz del tarball es un symlink ($tree): no se instala nada"
+    fi
+    extract_real="$(realpath -m -- "$extract")"
+    tree_real="$(realpath -m -- "$tree")"
+    case "$tree_real" in
+        "$extract_real"|"$extract_real"/*) ;;
+        *) die7 "el árbol extraído sale del temporal ($tree): no se instala nada" ;;
+    esac
+
+    if [ ! -f "$tree/VERSION" ] || [ -L "$tree/VERSION" ]; then
+        die7 "el tarball de $TARBALL_URL no trae un VERSION propio"
+    fi
+    tar_version="$(tr -d ' \t\r\n' < "$tree/VERSION")"
+    tar_version="${tar_version#v}"
+    tag_norm="${TAG#v}"
+    if [ "$tar_version" != "$tag_norm" ]; then
+        # S31: el tarball tiene que ser el release (release.yml garantiza esa
+        # coincidencia al publicar).
+        die7 "el VERSION del tarball ($tar_version) no coincide con el tag ($TAG): el artefacto no es el que dice ser"
+    fi
+    if [ -L "$tree/install.sh" ] || [ ! -f "$tree/install.sh" ]; then
+        die7 "el install.sh del tarball no es un archivo propio"
+    fi
+
+    printf 'Selene: aplicando %s (instalada: %s) con install.sh del árbol extraído.\n' "$TAG" "$INSTALLED"
+    if SELENE_PREFIX="$PREFIX" bash "$tree/install.sh"; then
+        # S32: el éxito se prueba. El exit 0 del hijo no es evidencia.
+        applied="$(tr -d ' \t\r\n' < "$PREFIX/VERSION" 2>/dev/null)" || applied=""
+        applied="${applied#v}"
+        if [ "$applied" != "$tag_norm" ]; then
+            printf 'error: install.sh salió 0 pero el prefijo quedó en "%s" (se esperaba %s)\n' "${applied:-sin VERSION}" "$tag_norm" >&2
+            exit 8
+        fi
+        printf 'Listo: Selene actualizada a %s.\n' "$tag_norm"
+        exit 0
+    fi
+    printf 'error: install.sh del árbol extraído falló; el prefijo quedó según su\n' >&2
+    printf '  propio staging y respaldos.\n' >&2
+    exit 8
+}
+
+DRY_RUN=0
+mode_arg=""
 for arg in "$@"; do
     case "$arg" in
-        --check) ;;
+        --check|--apply)
+            if [ -n "$mode_arg" ] && [ "$mode_arg" != "$arg" ]; then
+                die "elegí un solo modo: --check o --apply"
+            fi
+            mode_arg="$arg"
+            ;;
+        --dry-run) DRY_RUN=1 ;;
         -h|--help) usage ;;
         *) printf 'error: argumento desconocido: %s\n' "$arg" >&2; exit 2 ;;
     esac
 done
-
-cmd_check
+if [ "$DRY_RUN" = 1 ] && [ "$mode_arg" != "--apply" ]; then
+    die "--dry-run sólo tiene sentido con --apply"
+fi
+if [ "$mode_arg" = "--apply" ]; then
+    cmd_apply
+else
+    cmd_check
+fi

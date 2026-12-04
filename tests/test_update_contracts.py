@@ -11,12 +11,13 @@ exit codes y los mensajes, y ejecutan el script contra un servidor falso local
 
 from pathlib import Path
 import functools
+import io
 import json
 import os
 import shutil
-import subprocess
 import ssl
 import subprocess
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -31,13 +32,19 @@ SPEC = ROOT / "odd" / "tasks" / "update-ownership.md"
 
 REPO_PATH = "MrUse77/Selene-Shell"
 API_PATH = f"/repos/{REPO_PATH}/releases/latest"
+ARCHIVE_PATH = f"/{REPO_PATH}/archive/refs/tags"
+PREFIX_SH = ROOT / "scripts" / "prefix.sh"
 
-# Exit codes finales del contrato (S20).
+# Exit codes del contrato (S20/S33).
 EXIT_OK = 0
 EXIT_BAD_CONFIG = 2
 EXIT_DENIED_EDITION = 3
 EXIT_UNDETERMINED = 4
 EXIT_NEW_VERSION = 5
+EXIT_APPLY_URL = 6
+EXIT_APPLY_VERSION = 7
+EXIT_APPLY_INSTALL = 8
+EXIT_DOWNGRADE = 9
 
 
 def read(rel: str) -> str:
@@ -78,24 +85,27 @@ class TheArtifact(unittest.TestCase):
             self.assertEqual(result.returncode, 0,
                              f"update.sh no compila con {shell}: {result.stderr}")
 
-    def test_s16_the_script_only_checks_and_compares(self) -> None:
-        """Un solo trabajo: consultar y comparar. Ni tarball, ni extracción, ni
-        ejecución, ni escritura del prefijo; y el artefacto mide lo que mide."""
+    def test_s25_the_apply_surface_is_bounded(self) -> None:
+        """--apply volvió con la superficie de S26-S33. Lo que no vuelve: ni un
+        segundo camino de escritura, ni pipes de bytes bajados, ni escritura
+        del prefijo por parte de update.sh."""
         source = UPDATE.read_text(encoding="utf-8")
 
-        for forbidden in (r"\bmktemp\b", r"\btar\b", "--apply", "--dry-run",
-                          r"\brm -rf\b", r"\bwget\b", r"\bgit clone\b", r"\bpkexec\b",
-                          r"\brealpath\b", r" -o ", "shell.json"):
+        for forbidden in (r"\bwget\b", r"\bgit clone\b", r"\bpkexec\b", r"\bparu\b",
+                          r"\|\s*(ba)?sh\b", r">\s*\"\$PREFIX", r"\brm -rf \"\$PREFIX"):
             self.assertNotRegex(source, forbidden,
                                 f"update.sh no debería contener {forbidden!r}")
-
-        # Tampoco se puede tomar la respuesta y pasarla a un shell.
-        self.assertNotRegex(source, r"\|\s*(ba)?sh\b")
+        # Scratch separado del archivo (S29): dos mktemp -d distintos, y las
+        # listas de miembros y directorios viven en el scratch.
+        self.assertRegex(source, r"\bmktemp -d\b")
+        self.assertIn("--no-same-owner --no-same-permissions", source,
+                      "la extracción no trae dueños ni permisos del tarball")
+        self.assertGreaterEqual(source.count("--max-redirs 0"), 2,
+                                "sin redirects, en las dos descargas (S28)")
         # Cota puesta por el propio autor (no por el spec): que el artefacto no
-        # vuelva a crecer sin querer. Las guardas fail-closed de F1-F3 la
-        # subieron de 200 a 240; el chequeo del código HTTP y la guarda de
-        # symlinks del marcador la subieron de 240 a este tope.
-        self.assertLessEqual(len(source.splitlines()), 260,
+        # vuelva a crecer sin querer. Fase 3 (S25-S33) la subió de 260 a este
+        # tope: --apply volvió con toda su superficie de guardas.
+        self.assertLessEqual(len(source.splitlines()), 460,
                              "update.sh no tiene que volver a engordar")
 
     def test_s17_the_policy_does_not_live_in_shell_json(self) -> None:
@@ -113,14 +123,12 @@ class TheArtifact(unittest.TestCase):
 
     def test_s8_the_readme_documents_the_contract(self) -> None:
         readme = read("README.md")
-        for needle in ("update.sh", "--check", "SHELL_UPDATE_OWNER", "SHELL_UPDATE_URL",
-                       ".selene-install", "VERSION", "edition", "no se integra",
-                       "reescribí la línea", "sin comentarios"):
+        for needle in ("update.sh", "--check", "--apply", "SHELL_UPDATE_OWNER",
+                       "SHELL_UPDATE_URL", ".selene-install", "VERSION", "edition",
+                       "no se integra", "reescribí la línea", "sin comentarios"):
             self.assertIn(needle, readme, f"el README no documenta {needle!r}")
         for removed in ("updateOwner", "updateUrl"):
             self.assertNotIn(removed, readme, f"el README todavía documenta {removed!r}")
-        # --apply no se chequea acá: el flag del selector de temas
-        # (moonarch/theme-selector --list|--apply) es legítimo y no es del update.
 
     def test_the_spec_records_the_fase_1(self) -> None:
         spec = read("odd/tasks/update-ownership.md")
@@ -142,18 +150,35 @@ class _ReleaseHandler(SimpleHTTPRequestHandler):
 
 
 class _RedirectingHandler(_ReleaseHandler):
-    """Servidor que responde el API con un 302 real hacia otro path y con
-    cuerpo JSON: como curl -f no falla en 3xx, un cuerpo así se usaría como
-    respuesta válida si el código no se verificara. Si el cliente lo sigue,
-    el hit queda registrado y la prueba lo ve."""
+    """Servidor que responde con un 302 real —del endpoint del API o del
+    tarball, según redirect_what— y con cuerpo: como curl -f no falla en 3xx,
+    un cuerpo así se usaría como respuesta válida si el código no se
+    verificara. Si el cliente lo sigue, el hit queda registrado."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        # http.server llama a handle() dentro de super().__init__: el atributo
+        # tiene que existir ANTES de esa llamada, no después.
+        self.redirect_what = kwargs.pop("redirect_what", "api")
+        super().__init__(*args, **kwargs)
+
+    def _redirect_body(self) -> bytes:
+        """Cuerpo del 302: JSON mentiroso en el API; y en el tarball, un gzip
+        VÁLIDO (el tarball real que el docroot sirve) — el defecto ya medido:
+        con -f y sin chequeo de código, ese cuerpo se extrae."""
+        if self.redirect_what == "api":
+            return b'{"tag_name": "v9.9.9"}\n'
+        if self.redirect_what == "tarball-gzip":
+            with open(self.translate_path(self.path), "rb") as f:
+                return f.read()
+        return b"esto no es un tarball"
 
     def do_GET(self) -> None:
         _ReleaseHandler.hits.append(self.path)
-        if "/releases/latest" in self.path:
-            port = self.server.server_address[1]  # type: ignore[attr-defined]
-            body = b'{"tag_name": "v9.9.9"}\n'
+        target = "/releases/latest" if self.redirect_what == "api" else "/archive/refs/tags/"
+        if target in self.path:
+            body = self._redirect_body()
             self.send_response(302)
-            self.send_header("Location", f"https://127.0.0.1:{port}/elsewhere/evil.json")
+            self.send_header("Location", "https://evil.example/elsewhere")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -198,6 +223,10 @@ class ReleaseHarness(unittest.TestCase):
             "SELENE_PREFIX": str(self.prefix),
         })
         self.env = env
+        # Canario para las pruebas de symlinks del tarball: un archivo de afuera
+        # (del temporal de extracción) que tiene que quedar byte-idéntico.
+        self.canary = self.sandbox / "canario"
+        self.canary.write_text("byte original\n", encoding="utf-8")
 
     def corrupt_marker_forms(self) -> list[tuple[str, object, str]]:
         """Las formas corruptas del marcador, con la frase de diagnóstico común
@@ -274,7 +303,7 @@ class ReleaseHarness(unittest.TestCase):
 
     # ---- Servidor falso (TLS con certificado propio, sin red real) ----
 
-    def start_server(self, redirect_api: bool = False) -> None:
+    def start_server(self, redirect: str | None = None) -> None:
         cert = self.sandbox / "cert.pem"
         key = self.sandbox / "key.pem"
         subprocess.run(
@@ -284,8 +313,12 @@ class ReleaseHarness(unittest.TestCase):
              "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost"],
             check=True, capture_output=True, timeout=60,
         )
-        handler_class = _RedirectingHandler if redirect_api else _ReleaseHandler
-        handler = functools.partial(handler_class, directory=str(self.docroot))
+        handler_class = _RedirectingHandler if redirect else _ReleaseHandler
+        if redirect:
+            handler = functools.partial(handler_class, directory=str(self.docroot),
+                                        redirect_what=redirect)
+        else:
+            handler = functools.partial(handler_class, directory=str(self.docroot))
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert, key)
@@ -319,6 +352,72 @@ class ReleaseHarness(unittest.TestCase):
         else:
             payload = {"tag_name": tag}
         endpoint.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+    def put_tarball(self, tag: str, tarball_version: str | None = None,
+                    install_body: str | None = None,
+                    symlink_members: list[str] | None = None,
+                    extra_members: list[str] | None = None,
+                    absolute_members: list[str] | None = None,
+                    dotdot_members: list[str] | None = None,
+                    pad_bytes: int = 0) -> None:
+        """Publica el tarball del release: wrapper de directorio como los
+        archives de GitHub, el install.sh real (o uno fijo con install_body),
+        y miembros trampa opcionales: symlinks con linkname absoluto hacia el
+        canario, archivos con nombres absolutos, con .. o con nombres de
+        scratch del script. Con pad_bytes, un archivo grande de relleno hace
+        que tar lea en varios bloques: una colisión de scratch durante la
+        extracción ya no queda escondida en el buffer de lectura."""
+        tag_norm = tag.removeprefix("v")
+        wrapper = self.sandbox / f"Selene-Shell-{tag_norm}"
+        if wrapper.exists():
+            shutil.rmtree(wrapper)
+        wrapper.mkdir()
+        (wrapper / "VERSION").write_text(f"{tarball_version or tag_norm}\n",
+                                         encoding="utf-8")
+        (wrapper / "shell.json").write_text("{}\n", encoding="utf-8")
+        (wrapper / "shell.qml").write_text("// árbol del release\n", encoding="utf-8")
+        if pad_bytes:
+            # bytes aleatorios: el relleno tiene que ser incompresible, si no
+            # gzip lo reduce a nada y la colisión vuelve a esconderse en el
+            # buffer de lectura de tar
+            (wrapper / "datos.bin").write_bytes(os.urandom(pad_bytes))
+        for runtime in ("Components", "Modules", "Services"):
+            (wrapper / runtime).mkdir()
+        (wrapper / "scripts").mkdir()
+        shutil.copy2(PREFIX_SH, wrapper / "scripts" / "prefix.sh")
+        if install_body is None:
+            shutil.copy2(INSTALL, wrapper / "install.sh")
+        else:
+            (wrapper / "install.sh").write_text(install_body, encoding="utf-8")
+
+        target = self.docroot / f"{REPO_PATH}/archive/refs/tags"
+        target.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(target / f"{tag}.tar.gz", "w:gz") as tar:
+            tar.add(wrapper, arcname=wrapper.name)
+            for name in (symlink_members or []):
+                link = tarfile.TarInfo(name)
+                link.type = tarfile.SYMTYPE
+                link.linkname = str(self.canary)
+                tar.addfile(link)
+            for name in (extra_members or []):
+                junk = self.sandbox / "junk-member"
+                junk.write_text("relleno\n", encoding="utf-8")
+                tar.add(junk, arcname=name)
+            for name in (absolute_members or []):
+                info = tarfile.TarInfo(name)
+                data = b"fuga\n"
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+            for name in (dotdot_members or []):
+                info = tarfile.TarInfo(name)
+                data = b"fuga\n"
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+
+    def plant_canary(self) -> Path:
+        canary = self.sandbox / "canario"
+        canary.write_text("byte original\n", encoding="utf-8")
+        return canary
 
     def seed_prefix(self, version: str, owner: str | None = None) -> None:
         """Instalación simulada: VERSION del árbol + marcador del instalador,
@@ -902,7 +1001,7 @@ class ReleaseHarness(unittest.TestCase):
     def test_s18_a_redirect_from_the_api_is_not_followed(self) -> None:
         """El API responde 302 hacia otro path; si curl lo siguiera, leería un
         release mentiroso de /elsewhere y ofrecería una actualización."""
-        self.start_server(redirect_api=True)
+        self.start_server(redirect="api")
         self.seed_prefix("0.1.0")
         evil = self.docroot / "elsewhere" / "evil.json"
         evil.parent.mkdir(parents=True)
@@ -935,12 +1034,260 @@ class ReleaseHarness(unittest.TestCase):
                 self.assertEqual(result.returncode, EXIT_BAD_CONFIG, result.stderr)
                 self.assertHits([], "una URL que no pasa la verificación no se consulta")
 
+    # ---- Fase 3: --apply, cada defecto histórico con su prueba (S25-S33) ----
+
+    def test_s25_apply_installs_a_newer_release(self) -> None:
+        """El camino feliz: descarga el tarball del release más nuevo, lo
+        verifica y deja la escritura en install.sh, que preserva la config."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0")
+        self.seed_prefix("0.1.0", owner="self")
+        config = self.prefix / "shell.json"
+        config.write_text('{"themeCommand": "mío"}\n', encoding="utf-8")
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+        self.assertHits([API_PATH, f"{ARCHIVE_PATH}/v0.2.0.tar.gz"])
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
+                         "0.2.0")
+        self.assertEqual(read_marker_owner(self.prefix / ".selene-install"), "self")
+        self.assertEqual(config.read_text(encoding="utf-8"), '{"themeCommand": "mío"}\n')
+        self.assertGreaterEqual(len(list(self.prefix.parent.glob("selene.bak.*"))), 1,
+                                "quien escribió el árbol fue install.sh, con su backup")
+
+    def test_s25_dry_run_reports_the_plan_without_downloading(self) -> None:
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.seed_prefix("0.1.0", owner="self")
+        before = self.snapshot(self.prefix)
+
+        result = self.run_update("--apply", "--dry-run", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+        self.assertIn("Se aplicaría", result.stdout)
+        self.assertIn(f"{ARCHIVE_PATH}/v0.2.0.tar.gz", result.stdout)
+        self.assertIn("install.sh", result.stdout)
+        self.assertHits([API_PATH], "el dry-run no baja el tarball")
+        self.assertEqual(self.snapshot(self.prefix), before)
+
+    def test_s26_apply_denies_before_any_network(self) -> None:
+        """S26: dueño edition → 3 sin consultar nada; marcador corrupto → 2
+        sin red, con --apply o sin él."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.seed_prefix("0.1.0", owner="edition")
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+        self.assertEqual(result.returncode, EXIT_DENIED_EDITION, result.stderr)
+        self.assertHits([])
+
+        self.seed_prefix("0.1.0", owner="self")
+        marker = self.prefix / ".selene-install"
+        marker.write_text("name=selene\nversion=0.1.0\nowner=self\nowner=edition\n",
+                          encoding="utf-8")
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+        self.assertEqual(result.returncode, EXIT_BAD_CONFIG, result.stderr)
+        self.assertIn("más de una vez", result.stderr)
+        self.assertHits([])
+
+    def test_s27_apply_never_downgrades_or_reinstalls(self) -> None:
+        """S27: la comparación contra la instalada va antes de descargar.
+        Instalada adelante → 9 sin descarga; iguales → 0 sin descarga."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0")
+
+        self.seed_prefix("0.3.0", owner="self")
+        before = self.snapshot(self.prefix)
+        _ReleaseHandler.hits.clear()
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+        self.assertEqual(result.returncode, EXIT_DOWNGRADE, result.stderr)
+        self.assertIn("no se degrada", result.stderr)
+        self.assertHits([API_PATH], "la degradación no se descarga ni siquiera")
+        self.assertEqual(self.snapshot(self.prefix), before)
+
+        self.seed_prefix("0.2.0", owner="self")
+        before = self.snapshot(self.prefix)
+        _ReleaseHandler.hits.clear()
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+        self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+        self.assertIn("no se descarga nada", result.stdout)
+        self.assertHits([API_PATH], "con lo instalado al día no se consulta el tarball")
+        self.assertEqual(self.snapshot(self.prefix), before)
+
+    def test_s28_apply_a_redirect_is_never_followed(self) -> None:
+        """S28: sin redirects en las dos descargas, y curl -f no cubre 3xx.
+        Un 302 del API con cuerpo JSON no se usa como respuesta (exit 4); un
+        302 del tarball con un cuerpo que no es gzip no se extrae (exit 6)."""
+        self.start_server(redirect="api")
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0")
+        self.seed_prefix("0.1.0", owner="self")
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_UNDETERMINED, result.stderr)
+        self.assertIn("no es 200", result.stderr)
+        self.assertHits([API_PATH], "el 302 del API no se sigue")
+
+        self.stop_server()
+        _ReleaseHandler.hits.clear()
+        self.start_server(redirect="tarball")
+        self.set_release_tag("v0.2.0")
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+        self.assertEqual(result.returncode, EXIT_APPLY_URL, result.stderr)
+        self.assertIn("código 302", result.stderr)
+        self.assertHits([API_PATH, f"{ARCHIVE_PATH}/v0.2.0.tar.gz"],
+                        "el 302 del tarball no se sigue a otro host")
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
+                         "0.1.0")
+
+    def test_s28_a_tarball_redirect_with_gzip_body_is_not_used(self) -> None:
+        """El mismo hallazgo del lado de la API, en el tarball: con -f y sin
+        chequeo de código, un 302 con cuerpo gzip VÁLIDO (el tarball real)
+        se extrae y se instala. La descarga exige 200 → exit 6, sin extraer."""
+        self.start_server(redirect="tarball-gzip")
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0")
+        self.seed_prefix("0.1.0", owner="self")
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_APPLY_URL, result.stderr)
+        self.assertIn("no es 200", result.stderr)
+        self.assertIn("código 302", result.stderr)
+        self.assertHits([API_PATH, f"{ARCHIVE_PATH}/v0.2.0.tar.gz"],
+                        "el 302 se baja pero no se usa")
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
+                         "0.1.0", "nada se extrae ni se instala")
+
+    def test_s30_a_symlink_member_is_rejected(self) -> None:
+        """S30: el tarball no trae links, ni siquiera a archivos propios. Un
+        miembro symlink aborta la extracción (exit 7) y no escribe afuera."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0", symlink_members=["Selene-Shell-0.2.0/atajo"])
+        self.seed_prefix("0.1.0", owner="self")
+        before = self.canary.read_bytes()
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_APPLY_VERSION, result.stderr)
+        self.assertIn("symlink", result.stderr)
+        self.assertEqual(self.canary.read_bytes(), before,
+                         "el symlink no se extrae ni se sigue")
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
+                         "0.1.0")
+
+    def test_s30_absolute_and_dotdot_members_are_rejected(self) -> None:
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0", absolute_members=["/tmp/fuga-absoluta"])
+        self.seed_prefix("0.1.0", owner="self")
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_APPLY_VERSION, result.stderr)
+        self.assertIn("absoluta", result.stderr)
+
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0", dotdot_members=["../../fuga-con-puntos"])
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+        self.assertEqual(result.returncode, EXIT_APPLY_VERSION, result.stderr)
+        self.assertIn("..", result.stderr)
+
+    def test_s29_a_scratch_collision_cannot_write_outside(self) -> None:
+        """S29: los archivos propios del script viven en un temporal distinto
+        del de extracción. Un tarball con miembros llamados como los archivos
+        scratch —symlinks absolutos, la ruta de ejecución de código que ya se
+        reprodujo— se aborta y nada se escribe afuera."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0", symlink_members=[
+            "miembros.list", "dirs.list", "tarball.tar.gz"])
+        self.seed_prefix("0.1.0", owner="self")
+        before = self.canary.read_bytes()
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_APPLY_VERSION, result.stderr)
+        self.assertIn("symlink", result.stderr)
+        self.assertEqual(self.canary.read_bytes(), before,
+                         "la redirección del script no puede escribir afuera")
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
+                         "0.1.0")
+
+    def test_s29_regular_members_with_scratch_names_are_harmless(self) -> None:
+        """La clase se eliminó: un tarball con archivos regulares llamados como
+        los scratch del script se extrae sin que la extracción pise el archivo
+        que tar está leyendo ni que las listas del script los pisen (viven en
+        el otro temporal) y el flujo llega hasta el final. El relleno hace
+        grande al tarball: una colisión con el archivo que se lee ya no queda
+        escondida en el buffer de lectura."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0", extra_members=[
+            "miembros.list", "dirs.list", "tarball.tar.gz"], pad_bytes=131072)
+        self.seed_prefix("0.1.0", owner="self")
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
+                         "0.2.0")
+
+    def test_s31_a_tarball_whose_version_disagrees_is_rejected(self) -> None:
+        """S31: el VERSION de adentro tiene que coincidir con el tag (es la
+        garantía que release.yml da al publicar)."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0", tarball_version="9.9.9")
+        self.seed_prefix("0.1.0", owner="self")
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_APPLY_VERSION, result.stderr)
+        self.assertIn("no coincide", result.stderr)
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
+                         "0.1.0", "un tarball mentiroso no llega a instalarse")
+
+    def test_s32_a_silent_install_sh_cannot_claim_success(self) -> None:
+        """S32: el exit 0 del hijo no es evidencia. Se releer
+        $PREFIX/VERSION y se exige el tag; si no coincide, exit 8 con lo que
+        quedó instalado."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0", install_body="#!/bin/sh\nexit 0\n")
+        self.seed_prefix("0.1.0", owner="self")
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_APPLY_INSTALL, result.stderr)
+        self.assertIn("0.1.0", result.stderr, "el mensaje tiene que decir qué quedó")
+        self.assertIn("0.2.0", result.stderr, "el mensaje tiene que decir qué se esperaba")
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
+                         "0.1.0")
+
+    def test_s32_a_failing_install_sh_reports_8(self) -> None:
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0", install_body="#!/bin/sh\nexit 3\n")
+        self.seed_prefix("0.1.0", owner="self")
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_APPLY_INSTALL, result.stderr)
+        self.assertIn("falló", result.stderr)
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
+                         "0.1.0")
+
     # ---- Uso ----
 
     def test_usage_errors_are_2(self) -> None:
         self.start_server()
         self.seed_prefix("0.1.0")
-        for args in (("--force",), ("--apply",), ("--dry-run",)):
+        for args in (("--force",), ("--dry-run",), ("--check", "--apply")):
             with self.subTest(args=args):
                 result = self.run_update(*args)
                 self.assertEqual(result.returncode, EXIT_BAD_CONFIG, result.stderr)
