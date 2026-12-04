@@ -217,11 +217,18 @@ marcador y borra el árbol completo.
 La URL de releases sale de `SHELL_UPDATE_URL` o, por defecto, del endpoint de
 este repo (`repos/MrUse77/Selene-Shell/releases/latest`): un espejo puede
 cambiar el host, no el repo — el mismo criterio de prefijo confiable que el
-aviso de versión. Las **dos** descargas corren con `--proto '=https'`,
-`--max-redirs 0` y tope de tamaño, y rechazan userinfo (`@` antes del host):
-lo que lee y lo que baja viene del host declarado o no llega. Y las dos
-**exigen una respuesta `200`**: como `curl -f` no falla en 3xx, un 302 —con
-cuerpo JSON en el API, o con cuerpo gzip válido en el tarball— no se usa.
+aviso de versión. Las dos descargas corren con `--proto '=https'`, tope de
+tamaño y rechazan userinfo (`@` antes del host). La **consulta del API no
+sigue ningún redirect** (`--max-redirs 0`) y exige una respuesta `200` al
+host declarado: un 302 —aun con cuerpo JSON— no se usa. La **descarga del
+asset sí permite hasta 3 redirects** (GitHub los usa para sus assets), pero
+se verifica la **URL efectiva de cada salto** contra una lista de hosts: el
+host declarado y, sólo si el declarado es `api.github.com`, los hosts de
+assets de GitHub (`codeload.github.com`,
+`objects.githubusercontent.com`,
+`release-assets.githubusercontent.com`). Un espejo propio no hereda esos
+hosts. Y el destino final también tiene que responder `200`: un 302 con
+cuerpo gzip válido no se extrae.
 El tag sale del campo
 `tag_name` (parseo acotado, sin `jq`), tiene que tener forma `v<n>.<n>.<n>`
 con sufijo opcional —con el sufijo acotado, porque entra en la URL del
@@ -262,29 +269,24 @@ ya se reprodujo una vez); es una **capa de defensa en profundidad**, no una
 garantía que se pueda probar por sí sola: la que bloquea el repro es el
 filtro de tipos. El archivo se **lista antes de extraer** y se aborta si
 trae rutas absolutas, `..` o **miembros especiales de cualquier tipo**:
-symlinks, FIFOs, dispositivos y hardlinks. Se extrae con `--no-same-owner
---no-same-permissions`.
-
-La extracción tiene sus tres cinturones: **dos temporales distintos** — el
-tarball y las listas del script viven en uno, la extracción en otro, así que
-un miembro del tarball que se llame como un archivo scratch del script no
-puede chocar con la redirección propia (la colisión que escribió afuera ya
-se reprodujo una vez) —; el archivo se **lista antes de extraer** y se
-aborta si trae rutas absolutas, `..` o **symlinks de cualquier tipo**; y el
-árbol detectado tiene que ser un directorio real, no un symlink, con su
-ruta real bajo el temporal. Se extrae con `--no-same-owner
---no-same-permissions`.
+symlinks, FIFOs, dispositivos, hardlinks y cualquier otro tipo que no sea
+archivo o directorio. Se extrae con `--no-same-owner --no-same-permissions`,
+y el árbol detectado tiene que ser un directorio real con su ruta bajo el
+temporal (cinturón: los symlinks ya están prohibidos en el archivo).
 
 **El tarball tiene que ser el release**: el `VERSION` de adentro tiene que
 coincidir con el tag o no se instala (es la misma garantía que
 `release.yml` da al publicar). Y **el éxito se prueba contra un árbol
 mínimo**: después de que el `install.sh` del árbol extraído termine en 0 —
 es él quien escribe el prefijo, que preserva tu `shell.json` — se relee el
-`VERSION` del prefijo y se exige el tag, y se exige que existan `shell.qml`
-y el marcador; un install.sh que vacía el prefijo y escribe el tag no
-reporta éxito. Si el dueño lo decidió el **entorno** y el marcador no lo
-declara, el `install.sh` del release corre con `--force`: el override
-documentado tiene que poder terminar. El temporal se borra al terminar.
+`VERSION` del prefijo y se exige el tag, y se cruza contra las rutas que la
+shell necesita para arrancar (`shell.qml`, `Components`, `Modules`,
+`Services`, `shell.json`, `VERSION`) y el marcador; un install.sh que vacía
+el prefijo y escribe el tag no reporta éxito. Si el dueño lo decidió el
+**entorno** (`SHELL_UPDATE_OWNER=self`) y el marcador no declara
+`owner=edition`, el `install.sh` del release corre con `--force` y el
+override termina; si el marcador declara `edition`, no se fuerza y el
+install.sh se niega (exit `8`). El temporal se borra al terminar.
 
 Exit codes:
 
@@ -295,7 +297,7 @@ Exit codes:
 | `3` | dueño `edition`: actualización denegada |
 | `4` | no se pudo determinar (red, timeout, respuesta sin estado 200, respuesta inválida, prefijo sin versión) |
 | `5` | hay versión nueva (`--check`) |
-| `6` | `--apply`: descarga o URL |
+| `6` | descarga o URL (también en `--check`, si el redirect de la consulta cae fuera de la lista de hosts) |
 | `7` | `--apply`: archivo inválido o `VERSION` que no coincide con el tag |
 | `8` | `--apply`: falló `install.sh` |
 | `9` | `--apply`: la versión instalada ya es posterior al último release; no se degrada |

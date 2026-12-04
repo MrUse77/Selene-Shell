@@ -108,7 +108,7 @@ class TheArtifact(unittest.TestCase):
         # vuelva a crecer sin querer. Fase 3 (S25-S33) la subió de 260 a 460 y
         # la Fase 3.1 (asset con digest, allowlist de hosts, S38-S40), a este
         # tope: --apply ahora verifica el digest y el host del redirect.
-        self.assertLessEqual(len(source.splitlines()), 540,
+        self.assertLessEqual(len(source.splitlines()), 620,
                              "update.sh no tiene que volver a engordar")
 
     def test_s17_the_policy_does_not_live_in_shell_json(self) -> None:
@@ -133,24 +133,30 @@ class TheArtifact(unittest.TestCase):
         for removed in ("updateOwner", "updateUrl"):
             self.assertNotIn(removed, readme, f"el README todavía documenta {removed!r}")
 
-    def test_t18_the_workflow_publishes_the_asset_with_digest(self) -> None:
+    def test_t18_the_workflow_publishes_a_self_sufficient_asset(self) -> None:
         """Fase 3.1 (T18): release.yml construye selene-<tag>.tar.gz con el
-        mismo conjunto que instala install.sh (RUNTIME_PATHS), publica el
-        digest y lo sube al release existente."""
+        conjunto que instala install.sh MÁS lo que --apply necesita (el
+        install.sh del tarball y scripts/prefix.sh que él sourcea), publica
+        el digest y lo sube al release existente, reintentable (--clobber)."""
         yml = read(".github/workflows/release.yml")
         for needle in ("selene-$tag.tar.gz", "selene-$tag.tar.gz.sha256",
-                       "sha256sum", "gh release upload", "tar --no-same-owner"):
+                       "sha256sum", "gh release upload --clobber",
+                       "tar --no-same-owner"):
+        # install.sh entra por el for path in …: la comparación de listas de
+        # abajo es la que lo pinnea.
             self.assertIn(needle, yml, f"el workflow no publica {needle!r}")
-        # La lista de paths del workflow tiene que ser la de RUNTIME_PATHS de
-        # install.sh: si alguna de las dos cambia sola, el asset deja de ser
-        # lo que install.sh sabe instalar.
+        # La lista de paths del workflow tiene que contener RUNTIME_PATHS de
+        # install.sh y el install.sh mismo: sin él, el asset no es
+        # autosuficiente para instalar.
         install_paths = re.search(r"RUNTIME_PATHS=\(([^)]*)\)", read("install.sh"))
         assert install_paths is not None, "install.sh sin RUNTIME_PATHS"
-        expected = install_paths.group(1).split()
+        expected = install_paths.group(1).split() + ["install.sh"]
         yml_paths = re.search(r"for path in ([^\n]*); do", yml)
         assert yml_paths is not None, "el workflow no tiene la copia de RUNTIME_PATHS"
-        self.assertEqual(yml_paths.group(1).split(), expected,
+        self.assertEqual(sorted(yml_paths.group(1).split()), sorted(expected),
                          "la lista del asset del workflow desincronizó con install.sh")
+        self.assertIn("scripts/prefix.sh", yml,
+                      "el asset trae scripts/prefix.sh (install.sh lo sourcea)")
 
     def test_t19_the_apply_contract_is_in_the_script(self) -> None:
         """Fase 3.1 (T19): el asset, la allowlist de hosts, el digest y las
@@ -282,6 +288,7 @@ class ReleaseHarness(unittest.TestCase):
         # Canario para las pruebas de symlinks del tarball: un archivo de afuera
         # (del temporal de extracción) que tiene que quedar byte-idéntico.
         self.canary = self.sandbox / "canario"
+        self.asset_out = self.sandbox / "asset-out"
         self.canary.write_text("byte original\n", encoding="utf-8")
 
     def corrupt_marker_forms(self) -> list[tuple[str, object, str]]:
@@ -375,7 +382,8 @@ class ReleaseHarness(unittest.TestCase):
                  "-keyout", str(key), "-out", str(cert), "-days", "2",
                  "-subj", "/CN=127.0.0.1",
                  "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost,"
-                            "DNS:github.com,DNS:codeload.github.com,"
+                            "DNS:github.com,DNS:api.github.com,"
+                            "DNS:codeload.github.com,"
                             "DNS:release-assets.githubusercontent.com,"
                             "DNS:objects.githubusercontent.com"],
                 check=True, capture_output=True, timeout=60,
@@ -408,7 +416,7 @@ class ReleaseHarness(unittest.TestCase):
         stub = self.bin / "curl"
         connect_tos = " ".join(
             f"--connect-to {h}:443:127.0.0.1:{port}"
-            for h in ("github.com", "codeload.github.com",
+            for h in ("api.github.com", "github.com", "codeload.github.com",
                       "release-assets.githubusercontent.com",
                       "objects.githubusercontent.com"))
         stub.write_text("#!/bin/sh\nexec /usr/bin/curl " + connect_tos + ' "$@"\n',
@@ -1270,7 +1278,7 @@ class ReleaseHarness(unittest.TestCase):
         self.put_tarball("v0.2.0")
         self.seed_prefix("0.1.0", owner="self")
 
-        result = self.run_update("--apply", SHELL_UPDATE_URL=self.github_api_url)
+        result = self.run_update("--apply", SHELL_UPDATE_URL=f"https://api.github.com{API_PATH}")
 
         self.assertEqual(result.returncode, EXIT_OK, result.stderr)
         self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
@@ -1288,7 +1296,7 @@ class ReleaseHarness(unittest.TestCase):
         self.put_tarball("v0.2.0")
         self.seed_prefix("0.1.0", owner="self")
 
-        result = self.run_update("--apply", SHELL_UPDATE_URL=self.github_api_url)
+        result = self.run_update("--apply", SHELL_UPDATE_URL=f"https://api.github.com{API_PATH}")
 
         self.assertEqual(result.returncode, EXIT_APPLY_URL, result.stderr)
         self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
@@ -1351,12 +1359,13 @@ class ReleaseHarness(unittest.TestCase):
         self.assertFalse((self.prefix / "shell.qml").exists())
 
     def test_s39_the_environment_override_completes_the_apply(self) -> None:
-        """S39: si SHELL_UPDATE_OWNER decidió self y el marcador dice edition,
-        el install.sh del release corre con --force y el apply termina."""
+        """S39: si SHELL_UPDATE_OWNER decidió self y el marcador lo declara
+        (owner=self), el install.sh del release corre con --force y el apply
+        termina."""
         self.start_server()
         self.set_release_tag("v0.2.0")
         self.put_tarball("v0.2.0")
-        self.seed_prefix("0.1.0", owner="edition")
+        self.seed_prefix("0.1.0", owner="self")
 
         result = self.run_update("--apply", SHELL_UPDATE_OWNER="self",
                                  SHELL_UPDATE_URL=self.api_url)
@@ -1366,6 +1375,23 @@ class ReleaseHarness(unittest.TestCase):
                       "el override se le pasa a install.sh, documentado")
         self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
                          "0.2.0")
+
+    def test_s39_an_edition_marker_is_never_forced_by_the_environment(self) -> None:
+        """S39-corr: el --force del override nunca aplica cuando el marcador
+        declara edition: el install.sh se niega y el apply termina en 8."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0")
+        self.seed_prefix("0.1.0", owner="edition")
+
+        result = self.run_update("--apply", SHELL_UPDATE_OWNER="self",
+                                 SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_APPLY_INSTALL, result.stderr)
+        self.assertNotIn("corre con --force", result.stdout + result.stderr,
+                         "el mensaje no puede mentir: el marcador SÍ lo declara")
+        self.assertIn("owner=edition", result.stderr,
+                      "la negativa de install.sh se muestra tal cual")
 
     def test_s40_a_fifo_member_is_rejected(self) -> None:
         """S40: nada de miembros especiales: un FIFO no se extrae ni se instala."""
@@ -1500,6 +1526,81 @@ class ReleaseHarness(unittest.TestCase):
         self.assertIn("falló", result.stderr)
         self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
                          "0.1.0")
+
+    # ---- Fase 3.1: defaults literales y asset construido como el release ----
+
+    def test_the_defaults_reach_the_fake_server(self) -> None:
+        """Fase 3.1 (blocker 3): los hosts literales del default —api.github.com
+        para el API, github.com para el asset y codeload.github.com como
+        destino del redirect— tienen que llegar al servidor falso con
+        --connect-to. Sin este test, todo bug del default es invisible por
+        construcción."""
+        self.start_server(redirect="asset-cdn")
+        self.point_curl_at(self.port)
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0")
+        self.seed_prefix("0.1.0", owner="self")
+
+        # --check con los defaults: llega a comparar y sale 5
+        result = self.run_update()
+        self.assertEqual(result.returncode, EXIT_NEW_VERSION, result.stderr)
+        self.assertIn("hay versión nueva", result.stdout)
+
+        # --apply con los defaults: baja el asset desde github.com, sigue el
+        # redirect a codeload.github.com y aplica
+        result = self.run_update("--apply")
+        self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
+                         "0.2.0")
+
+    def test_the_asset_built_like_the_release_installs_itself(self) -> None:
+        """Fase 3.1 (verificador, punto 1/2): el fixture aplica el artefacto
+        que el release produce, no uno mejor. Ejecuta los pasos literales del
+        workflow (con gh reemplazado por una copia local) y corre un --apply
+        completo desde ESE asset."""
+        self.start_server(redirect="asset-cdn")
+        self.point_curl_at(self.port)
+        self.set_release_tag("v0.1.0")
+        self.build_asset_like_the_release("v0.1.0")
+        self.seed_prefix("0.0.1", owner="self")
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
+                         "0.1.0")
+        self.assertTrue((self.prefix / "shell.qml").exists(),
+                        "el install.sh del asset corrió de verdad y dejó el árbol")
+
+    def build_asset_like_the_release(self, tag: str) -> None:
+        """Ejecuta los pasos literales del workflow (con gh reemplazado por
+        una copia al directorio del test) y deja el asset con su digest en la
+        ruta que la plantilla de update.sh baja."""
+        yml = read(".github/workflows/release.yml")
+        start = yml.index("- name: Construir y publicar el asset del release")
+        block = yml[yml.index("run: |", start) + len("run: |"):]
+        lines = []
+        for line in block.splitlines():
+            if line.strip() == "":
+                lines.append("")
+            elif line.startswith("          "):
+                lines.append(line[10:])
+            else:
+                break
+        script = "\n".join(lines)
+        gh_at = script.index("gh release upload")
+        script = script[:gh_at] + (
+            'mkdir -p "$ASSET_OUT" && '
+            'cp "$work"/selene-*.tar.gz "$work"/selene-*.tar.gz.sha256 "$ASSET_OUT/"\n')
+        env = dict(os.environ, GITHUB_REF_NAME=tag, ASSET_OUT=str(self.asset_out))
+        subprocess.run(["bash", "-c", script], cwd=str(ROOT), env=env,
+                       check=True, capture_output=True, timeout=120)
+        asset_dir = self.docroot / f"{REPO_PATH}/releases/download/{tag}"
+        asset_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(self.asset_out / f"selene-{tag}.tar.gz",
+                     asset_dir / f"selene-{tag}.tar.gz")
+        shutil.copy2(self.asset_out / f"selene-{tag}.tar.gz.sha256",
+                     asset_dir / f"selene-{tag}.tar.gz.sha256")
 
     # ---- Uso ----
 

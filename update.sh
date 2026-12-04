@@ -1,9 +1,10 @@
 #!/usr/bin/env sh
 # update.sh: la política de dueñez, en un script que sólo consulta y compara.
 #
-# Fase 1 (S16): no descarga el árbol, no extrae, no ejecuta ni escribe el
-# prefijo: consulta la última versión publicada, la compara con la instalada
-# y reporta; instalar sigue siendo trabajo de install.sh.
+# Sin --apply (S16): consulta la última versión publicada, la compara con la
+# instalada y reporta — no descarga, no extrae, no ejecuta, no escribe. Con
+# --apply (Fase 3): baja el asset del release con su digest, los verifica y
+# deja la escritura en install.sh del árbol extraído.
 #
 # Dueño del árbol, sin parsear JSON (S17): un escáner de texto sobre JSON
 # tiene una familia infinita de bypasses.
@@ -176,6 +177,34 @@ mirror_host() {
     printf '%s\n' "$host"
 }
 
+# El host declarado, tal como está escrito (con "api." si lo tiene): la API
+# se valida contra él; el asset usa el host sin "api.".
+declared_host() {
+    host="${URL#https://}"
+    host="${host%%/*}"
+    printf '%s\n' "$host"
+}
+
+# R-blocker 1: la API valida contra el host TAL COMO FUE DECLARADO y el path
+# exacto — NO contra la lista de assets (con los defaults el host declarado
+# es api.github.com, que no está en esa lista: todo --check/--apply moría con
+# exit 6 antes de comparar versiones). La API no sigue redirects
+# (--max-redirs 0), así que esto sólo correría si algún día se siguió uno.
+api_redirect_allowed() {
+    url="$1"
+    case "$url" in
+        https://*) ;;
+        *) return 1 ;;
+    esac
+    case "$url" in *"@"*) return 1 ;; esac
+    authority="${url#https://}"
+    case "$authority" in */*) effective_path="/${authority#*/}" ;; *) return 1 ;; esac
+    effective_host="${authority%%/*}"
+    [ "$effective_host" = "$(declared_host)" ] || return 1
+    [ "$effective_path" = "/repos/$REPO_PATH/releases/latest" ] || return 1
+    return 0
+}
+
 # S35: se baja el asset del release, no el archive del tag (GitHub redirige
 # el archive a codeload y la regla de "200 y sin redirects" lo hacía
 # inalcanzable). Plantilla fija con el tag ya validado (forma
@@ -186,17 +215,20 @@ asset_url() {
     DIGEST_URL="$TARBALL_URL.sha256"
 }
 
-# S36: redirects permitidos con destino verificado. La lista es el host
-# declarado, más los hosts de assets de GitHub sólo si el declarado es
-# github.com; un espejo propio no los hereda.
+# S36-corr: la descarga del asset usa SU PROPIA lista: el host sin "api." y,
+# sólo si el declarado es api.github.com, los hosts de assets de GitHub. Un
+# espejo propio no los hereda.
 asset_hosts_allowed() {
-    declared="$(mirror_host)"
-    printf '%s\n' "$declared"
+    declared="$(declared_host)"
     case "$declared" in
-        github.com)
+        api.github.com)
+            printf '%s\n' "github.com"
             for allowed in $GITHUB_ASSET_HOSTS; do
                 printf '%s\n' "$allowed"
             done
+            ;;
+        *)
+            printf '%s\n' "$declared"
             ;;
     esac
 }
@@ -225,12 +257,27 @@ EOF
 # y 200 exigido en el destino. El cuerpo va al archivo con -o; el código y la
 # URL efectiva, a stdout.
 download_release_file() {
-    out="$(curl -fsSL --max-redirs 3 --max-filesize 52428800 --max-time 60 -w '\n%{http_code}\n%{url_effective}' -o "$2" "$1" 2>/dev/null)" \
+    out="$(curl -fsSL --max-redirs 3 --max-filesize 52428800 --max-time 60 -w '\n%{http_code} %{url_effective}' -o "$2" "$1" 2>/dev/null)" \
         || fail6 "no se pudo descargar $1 (curl salió con $?)"
-    code="$(printf '%s\n' "$out" | tail -n 2 | head -n 1)"
-    effective="$(printf '%s\n' "$out" | tail -n 1)"
-    [ "$code" = "200" ] || fail6 "la descarga de $1 no es 200 (código $code)"
-    host_allowed "$effective" || fail6 "el redirect de $1 terminó en un host no permitido ($effective)"
+    # R-verificador: se valida CADA salto, no sólo el último (declarado →
+    # 302 a un host fuera de la lista → 302 de vuelta al declarado se
+    # detecta igual: el host fuera de la lista fue contactado).
+    last_code=""
+    while IFS= read -r hop; do
+        [ -n "$hop" ] || continue
+        code="${hop%% *}"
+        effective="${hop#* }"
+        case "$effective" in
+            https://*) ;;
+            *) fail6 "la descarga de $1 terminó en una URL que no es https ($effective)" ;;
+        esac
+        case "$effective" in *"@"*) fail6 "la URL efectiva trae userinfo ($effective)" ;; esac
+        host_allowed "$effective" || fail6 "el redirect de la descarga terminó en un host no permitido ($effective)"
+        last_code="$code"
+    done <<EOF
+$out
+EOF
+    [ "$last_code" = "200" ] || fail6 "la descarga de $1 respondió $last_code en el último salto (máximo 3 redirects)"
 }
 
 # El prefijo se valida igual que en los hermanos, antes del portón: un
@@ -287,7 +334,7 @@ fetch_tag() {
     effective="$(printf '%s\n' "$out" | tail -n 1)"
     payload="$(printf '%s\n' "$out" | sed -e '$d' -e '$d')"
     [ "$code" = "200" ] || fail "la respuesta de $1 no es 200 (código $code)"
-    host_allowed "$effective" || fail6 "el redirect de $1 terminó en un host no permitido ($effective)"
+    api_redirect_allowed "$effective" || fail6 "el redirect de $1 terminó en un host no permitido ($effective)"
     [ -n "$payload" ] || fail "la respuesta de $1 está vacía"
     tag="$(printf '%s\n' "$payload" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
     [ -n "$tag" ] || fail "la respuesta de $1 no tiene un tag_name"
@@ -344,6 +391,13 @@ cmd_check() {
 cmd_apply() {
     use_prefix
     check_owner
+    # S39-corr: un prefijo sin marcador no se adopta por entorno (S23 se
+    # mantiene en --apply): la salida es reinstalar con install.sh.
+    if ! { [ -e "$PREFIX/$MARKER" ] || [ -L "$PREFIX/$MARKER" ]; }; then
+        printf 'Selene: sin %s no se sabe quién manda; un prefijo sin marcador\n' "$MARKER"
+        printf 'no se adopta por entorno. La salida es reinstalar con install.sh.\n'
+        exit 3
+    fi
     resolve_url
     installed_version
     fetch_tag "$URL"
@@ -382,9 +436,10 @@ cmd_apply() {
     fi
 
     # S29: dos temporales distintos. El tarball y las listas del script viven
-    # en el scratch; la extracción, en el otro. Un miembro del tarball llamado
-    # como un archivo scratch ya no puede chocar con la redirección propia
-    # (la ruta de ejecución de código que ya se reprodujo).
+    # en el scratch; la extracción, en el otro. Es una capa de defensa en
+    # profundidad, no una garantía que se pueda probar por sí sola: la que
+    # bloquea el repro de la colisión de scratch es el filtro de tipos (los
+    # symlinks ya están prohibidos).
     scratch="$(mktemp -d)" || fail6 "no se pudo crear el directorio scratch"
     extract="$(mktemp -d)" || fail6 "no se pudo crear el directorio de extracción"
     trap 'rm -rf "$scratch" "$extract"' EXIT
@@ -419,11 +474,24 @@ cmd_apply() {
     while IFS= read -r listing; do
         [ -n "$listing" ] || continue
         perms="${listing%% *}"
+        # S40-corr: default-deny — sólo archivos (-) y directorios (d); todo
+        # otro typeflag (symlink, FIFO, dispositivo, hardlink, socket,
+        # desconocido) aborta la extracción.
+        type="typeflag desconocido"
         case "$perms" in
-            l*) die7 "el tarball de $TARBALL_URL trae un symlink (${listing#"$perms" }): no se extraen links" ;;
-            p*) die7 "el tarball de $TARBALL_URL trae un FIFO (${listing#"$perms" }): no se extrae nada" ;;
-            [bc]*) die7 "el tarball de $TARBALL_URL trae un dispositivo (${listing#"$perms" }): no se extrae nada" ;;
-            h*) die7 "el tarball de $TARBALL_URL trae un hardlink (${listing#"$perms" }): no se extrae nada" ;;
+            -*) ;;
+            d*) ;;
+            l*) type="symlink" ;;
+            p*) type="FIFO" ;;
+            c*) type="dispositivo de caracteres" ;;
+            b*) type="dispositivo de bloques" ;;
+            h*) type="hardlink" ;;
+            s*) type="socket" ;;
+        esac
+        case "$perms" in
+            -*) ;;
+            d*) ;;
+            *) die7 "el tarball de $TARBALL_URL trae un miembro especial ($type: ${listing#"$perms" }): sólo archivos y directorios se extraen" ;;
         esac
     done < "$scratch/tipos.list"
 
@@ -470,13 +538,15 @@ cmd_apply() {
         die7 "el install.sh del tarball no es un archivo propio"
     fi
 
-    # S39: si el dueño lo decidió el entorno y el marcador no lo declara, el
-    # install.sh del release corre con --force: el override documentado tiene
-    # que poder terminar. Si el marcador declara self, no hace falta.
+    # S39-corr: el --force del override aplica sólo cuando el marcador NO
+    # declara owner (o declara self) — nunca cuando declara edition (el
+    # mensaje tiene que decir la verdad: el marcador la declara). Y un
+    # prefijo sin marcador no se adopta por entorno (se deniega arriba).
     install_args=""
-    if [ "${OWNER_SOURCE:-}" = env ] && [ "$owner" = self ] && [ "${OWNER:-}" != self ]; then
+    if [ "${SHELL_UPDATE_OWNER:-}" != "" ] && [ "$owner" = self ] \
+            && [ "${OWNER:-}" != edition ]; then
         install_args="--force"
-        info "el dueño lo decidió el entorno y el marcador no lo declara: install.sh corre con --force"
+        info "el override del entorno redeclara el dueño: install.sh corre con --force"
     fi
     printf 'Selene: aplicando %s (instalada: %s) con install.sh del árbol extraído.\n' "$TAG" "$INSTALLED"
     if SELENE_PREFIX="$PREFIX" bash "$tree/install.sh" $install_args; then
@@ -487,10 +557,17 @@ cmd_apply() {
             printf 'error: install.sh salió 0 pero el prefijo quedó en "%s" (se esperaba %s)\n' "${applied:-sin VERSION}" "$tag_norm" >&2
             exit 8
         fi
-        # S38: el éxito se prueba contra un árbol mínimo, no sólo el VERSION:
-        # un install.sh que vacía el prefijo y escribe el tag no reporta éxito.
-        if [ ! -f "$PREFIX/shell.qml" ] || [ ! -f "$PREFIX/$MARKER" ]; then
-            printf 'error: install.sh salió 0 pero el árbol quedó incompleto (falta shell.qml o %s)\n' "$MARKER" >&2
+        # S38-corr: el éxito se prueba contra un árbol mínimo cruzando las
+        # rutas que la shell necesita para arrancar (las mismas que
+        # RUNTIME_PATHS de install.sh), no tres nombres elegidos a mano.
+        for required in shell.qml shell.json VERSION Components Modules Services; do
+            if [ ! -e "$PREFIX/$required" ]; then
+                printf 'error: install.sh salió 0 pero el árbol quedó incompleto (falta %s)\n' "$required" >&2
+                exit 8
+            fi
+        done
+        if [ ! -f "$PREFIX/$MARKER" ]; then
+            printf 'error: install.sh salió 0 pero el árbol quedó incompleto (falta %s)\n' "$MARKER" >&2
             exit 8
         fi
         printf 'Listo: Selene actualizada a %s.\n' "$tag_norm"
