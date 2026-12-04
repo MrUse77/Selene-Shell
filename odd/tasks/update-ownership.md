@@ -331,3 +331,55 @@ S33. **Exit codes:** `0` al día o aplicado · `2` configuración inválida · `
 - T15 — `update.sh --apply` según S25-S33, con el scratch separado y el filtro de symlinks.
 - T16 — tests por comportamiento de cada defecto que ya se reprodujo: redirect con cuerpo, miembro symlink, colisión de nombre scratch, `VERSION` que no coincide, `install.sh` que miente, y degradación.
 - T17 — README: el ciclo completo, y que `--check` sigue siendo el default.
+
+## Fase 3.1: el release publica un asset, y se verifica por digest
+
+`--apply` estaba muerto en producción: GitHub responde **302 a `codeload.github.com`**
+en `archive/refs/tags/<tag>.tar.gz`, y la regla de «200 y sin redirects» hacía
+inalcanzable el único origen que el proyecto tenía. Las dos reglas eran correctas
+por separado e incompatibles juntas.
+
+S34. **El release publica un asset propio.** `release.yml` construye
+     `selene-<tag>.tar.gz` desde el árbol del tag y lo publica junto a
+     `selene-<tag>.tar.gz.sha256`. El contenido es el mismo conjunto que instala
+     `install.sh` (`RUNTIME_PATHS`), no el repo entero: tests, diseño y `odd/` no
+     viajan.
+
+S35. **Se baja el asset, no el archive del tag.** Plantilla fija:
+     `<host>/<repo>/releases/download/<tag>/selene-<tag>.tar.gz`. El tag ya está
+     validado, así que la ruta no puede escaparse.
+
+S36. **Redirects permitidos, destino verificado.** GitHub redirige también los
+     assets, así que prohibirlos no es una opción. Se permite un salto acotado y se
+     verifica la **URL efectiva** contra una lista: el host declarado, más
+     `codeload.github.com`, `objects.githubusercontent.com` y
+     `release-assets.githubusercontent.com` **sólo si** el host declarado es
+     `github.com`. Cualquier otro destino → exit 6. Un espejo propio no hereda
+     esos hosts.
+
+S37. **El digest es la garantía.** Se descarga el `.sha256` y se verifica el
+     archivo **antes de extraer**. Si no coincide → exit 7. Esto reemplaza el
+     «VERSION == tag» como prueba de integridad: ahora la prueba es un digest
+     publicado por el release, no un dato que el propio tarball declara. El
+     `VERSION` interno se sigue exigiendo, pero como consistencia, no como
+     garantía.
+
+S38. **El éxito se prueba contra un árbol mínimo.** Después de `install.sh`, exigir
+     el tag en `$PREFIX/VERSION` **y** que existan `shell.qml` y el marcador. Hoy la
+     prueba es autorreferencial: un `install.sh` que vacía el prefijo y escribe
+     `VERSION` reporta éxito.
+
+S39. **El override del entorno completa el apply.** Si `SHELL_UPDATE_OWNER` decidió
+     `self` y el marcador no lo dice, el `install.sh` del release se invoca con
+     `--force`. Hoy el portón de `update.sh` acepta y el hijo se niega: el override
+     documentado no puede terminar.
+
+S40. **Nada de miembros especiales.** El filtro de tipos rechaza además FIFOs,
+     dispositivos y hardlinks: hoy un FIFO se extrae y se instala.
+
+## Tasks
+
+- T18 — `release.yml`: construir y publicar el asset y su digest.
+- T19 — `update.sh`: asset + allowlist de redirects + digest + S38/S39/S40.
+- T20 — tests: redirect a CDN permitido y a host ajeno rechazado, digest que no coincide, árbol mínimo ausente, override que completa, FIFO rechazado.
+- T21 — README: el ciclo real, y que borrar el marcador **no** restaura las actualizaciones (sin marcador = edición).
