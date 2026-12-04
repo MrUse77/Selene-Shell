@@ -458,6 +458,23 @@ class InstallerContracts(unittest.TestCase):
                 self.assertTrue((self.prefix / "notas.txt").exists(),
                                 "un marcador corrupto no se toca")
 
+    def test_r4_a_bare_owner_line_is_not_adoptable(self) -> None:
+        """R4-001: una línea `owner` sin `=` es corrupta, no un marcador viejo
+        sin dueño: se niega también con --force."""
+        self.write_marker(None)
+        marker = self.prefix / MARKER
+        marker.write_text("name=selene\nversion=0.1.0\nowner\n", encoding="utf-8")
+        (self.prefix / "notas.txt").write_text("no tocar\n", encoding="utf-8")
+
+        for extra in ([], ["--force"]):
+            with self.subTest(extra=extra):
+                result = self.run_script(INSTALL, *extra)
+                self.assertNotEqual(result.returncode, 0,
+                                    "una línea owner suelta es corrupta")
+                self.assertIn("mal formada", result.stderr)
+                self.assertTrue((self.prefix / "notas.txt").exists(),
+                                "el árbol queda intacto")
+
     def test_uninstall_refuses_a_foreign_directory_that_looks_like_ours(self) -> None:
         foreign = self.home / "ajeno"
         foreign.mkdir()

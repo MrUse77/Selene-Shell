@@ -27,8 +27,8 @@ info() { printf '  %s\n' "$*"; }
 # Valida el marcador y deja OWNER (vacío si la clave owner no está). Un
 # marcador corrupto es un error de configuración, no una declaración de dueño:
 # falta la línea name=selene; una línea de dueño que no parsea como
-# owner=<valor no vacío> —vacía, con espacios, tab, CR, "=", en mayúsculas o
-# con la clave disfrazada—; o la clave owner duplicada. El diagnóstico es el
+# owner=<valor no vacío> —vacía, con espacios, tab, CR, "=", en mayúsculas,
+# con la clave disfrazada o sin "=" (R4-001)—; o la clave owner duplicada. El diagnóstico es el
 # mismo en install.sh y update.sh: la recuperación es editar el marcador (una
 # línea name=selene y una owner=self|edition) o borrarlo. En install.sh esto
 # va antes de la rama de prefijo ajeno: un marcador roto no puede autorizar
@@ -44,7 +44,7 @@ marker_validate() {
             name=selene) name_ok=1 ;;
         esac
         lower="$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')"
-        case "$lower" in *"owner"*=*) ;; *) continue ;; esac
+        case "$lower" in *"owner"*) ;; *) continue ;; esac
         case "$line" in
             owner=?*) hits=$((hits + 1)); owner="${line#*=}"; owner_line="$line" ;;
             *) die "el marcador $1 tiene una línea de dueño mal formada ($line): dejá una línea owner=self|edition o borralo" ;;

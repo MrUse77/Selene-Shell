@@ -1,14 +1,14 @@
 #!/usr/bin/env sh
 # update.sh: la política de dueñez, en un script que sólo consulta y compara.
 #
-# Fase 1 (S16): no descarga el árbol, no extrae, no ejecuta nada y no escribe
-# el prefijo: consulta la última versión publicada, la compara con la
-# instalada y reporta. Instalar sigue siendo trabajo de install.sh.
+# Fase 1 (S16): no descarga el árbol, no extrae, no ejecuta ni escribe el
+# prefijo: consulta la última versión publicada, la compara con la instalada
+# y reporta; instalar sigue siendo trabajo de install.sh.
 #
 # Dueño del árbol, sin parsear JSON (S17): un escáner de texto sobre JSON
 # tiene una familia infinita de bypasses.
-#     SHELL_UPDATE_OWNER → "owner=" de $PREFIX/.selene-install → self
-#     Sin marcador: edición (S23). Marcador sin clave owner: self (S24).
+#     SHELL_UPDATE_OWNER → "owner=" del marcador → self
+#     Sin marcador: edición (S23); marcador sin owner: self (S24).
 
 set -eu
 
@@ -56,10 +56,10 @@ marker_value() {
 # Valida el marcador y deja OWNER (vacío si la clave owner no está). Un
 # marcador corrupto es un error de configuración, no una declaración de dueño:
 # falta la línea name=selene; una línea de dueño que no parsea como
-# owner=<valor no vacío> —vacía, con espacios, tab, CR, "=", en mayúsculas o
-# con la clave disfrazada—; o la clave owner duplicada. El diagnóstico es el
-# mismo en install.sh y update.sh: la recuperación es editar el marcador (una
-# línea name=selene y una owner=self|edition) o borrarlo.
+# owner=<valor no vacío> —vacía, con espacios, tab, CR, "=", en mayúsculas,
+# con la clave disfrazada o sin "=" (R4-001)—; o la clave owner duplicada.
+# Diagnóstico idéntico en las dos puertas: se recupera editando el marcador
+# (una línea name=selene y una owner=self|edition) o borrarlo.
 marker_validate() {
     [ -r "$1" ] || die "el marcador $1 existe pero no se puede leer: sin declaración de dueño legible no se actúa; dejá una línea name=selene y una owner=self|edition, o borralo"
     name_ok=0
@@ -71,7 +71,7 @@ marker_validate() {
             name=selene) name_ok=1 ;;
         esac
         lower="$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')"
-        case "$lower" in *"owner"*=*) ;; *) continue ;; esac
+        case "$lower" in *"owner"*) ;; *) continue ;; esac
         case "$line" in
             owner=?*) hits=$((hits + 1)); owner="${line#*=}"; owner_line="$line" ;;
             *) die "el marcador $1 tiene una línea de dueño mal formada ($line): dejá una línea owner=self|edition o borralo" ;;
@@ -92,21 +92,24 @@ marker_validate() {
 
 # Valor presente ≠ exactamente self/edition: error de configuración (exit 2,
 # sin red); un typo no habilita actualizaciones. Sin marcador, edición (S23);
-# marcador sin owner, self (S24). Con edition la negación es previa: sin red.
+# marcador sin owner, self (S24). La corrupción se detecta siempre (R3-001):
+# si el marcador existe se valida primero; después se resuelve el valor, con
+# el entorno ganando sobre el marcador y decidiendo si no hay marcador.
 check_owner() {
-    if [ -n "${SHELL_UPDATE_OWNER:-}" ]; then
-        owner="$SHELL_UPDATE_OWNER"
-    elif ! { [ -e "$PREFIX/$MARKER" ] || [ -L "$PREFIX/$MARKER" ]; }; then
+    if { [ -e "$PREFIX/$MARKER" ] || [ -L "$PREFIX/$MARKER" ]; }; then
+        if ! [ -f "$PREFIX/$MARKER" ]; then
+            die "el marcador $PREFIX/$MARKER existe pero no es un archivo regular legible: dejá una línea name=selene y una owner=self|edition, o borralo"
+        fi
+        marker_validate "$PREFIX/$MARKER"
+    elif [ -z "${SHELL_UPDATE_OWNER:-}" ]; then
         printf 'Selene: sin %s no se sabe quién manda; se lo trata como de la edición.\n' "$MARKER"
         printf 'La salida es reinstalar con install.sh, que deja el marcador.\n'
         exit 3
-    elif ! [ -f "$PREFIX/$MARKER" ]; then
-        # F2: un marcador que existe y no es archivo regular (directorio, FIFO,
-        # symlink a /dev/null) no es "sin dueño": es un marcador corrupto.
-        die "el marcador $PREFIX/$MARKER existe pero no es un archivo regular legible: dejá una línea name=selene y una owner=self|edition, o borralo"
+    fi
+    if [ -n "${SHELL_UPDATE_OWNER:-}" ]; then
+        owner="$SHELL_UPDATE_OWNER"
     else
-        marker_validate "$PREFIX/$MARKER"
-        owner="$OWNER"
+        owner="${OWNER:-}"
     fi
     [ -n "$owner" ] || owner="self"   # marcador sin owner: marcador viejo, es self
     case "$owner" in
@@ -119,8 +122,7 @@ check_owner() {
         *) die "el dueño declarado (\"$owner\") no es \"self\" ni \"edition\"" ;;
     esac
 }
-# URL de releases: entorno → default; https, sin userinfo y path completo del
-# repo. Termina con 2.
+# URL de releases: entorno → default; https, sin userinfo y path del repo.
 resolve_url() {
     url="${SHELL_UPDATE_URL:-}"
     [ -n "$url" ] || url="$DEFAULT_URL"
@@ -135,7 +137,7 @@ resolve_url() {
     URL="$url"
 }
 # El prefijo se valida igual que en los hermanos, antes del portón: un
-# prefijo inválido es un error de configuración, y ambas cosas son locales.
+# prefijo inválido es error de configuración; ambas cosas son locales.
 use_prefix() {
     PREFIX="$(validate_prefix "$PREFIX" "$HOME")" || exit 2
     MARKER_PATH="$PREFIX/$MARKER"
@@ -156,9 +158,8 @@ parse_version() {
     done
     V_MAJOR="$1"; V_MINOR="$2"; V_PATCH="$3"
 }
-# Versión instalada: primero el VERSION del árbol; si falta, la que anotó el
-# instalador en el marcador. Sin ninguna, el prefijo no es de Selene y se
-# dice. Deja INSTALLED y la terna I_*.
+# Versión instalada: primero el VERSION del árbol; si falta, la del marcador.
+# Sin ninguna, el prefijo no es de Selene y se dice. Deja INSTALLED y I_*.
 installed_version() {
     version=""
     [ -f "$PREFIX/VERSION" ] && version="$(tr -d ' \t\r\n' < "$PREFIX/VERSION")"
@@ -170,9 +171,8 @@ installed_version() {
     INSTALLED="$version"
     I_MAJOR="$V_MAJOR"; I_MINOR="$V_MINOR"; I_PATCH="$V_PATCH"; I_SUFFIX="$V_SUFFIX"
 }
-# Último tag publicado, patrón de Services/UpdateCheck.qml: lo deja en TAG
-# y su terna en P_*, o termina con 4 — un fallo de red, una respuesta sin
-# tag_name o un tag raro son "no se pudo determinar".
+# Último tag publicado, patrón de Services/UpdateCheck.qml: deja en TAG y
+# P_*, o termina con 4 — red, respuesta sin tag_name o tag raro no son "actualizá".
 fetch_tag() {
     payload="$(curl -fsS --proto '=https' --max-redirs 0 --max-filesize 52428800 --max-time 8 -H 'Accept: application/vnd.github+json' "$1" 2>/dev/null)" \
         || fail "no se pudo consultar $1 (curl salió con $?)"
@@ -184,8 +184,8 @@ fetch_tag() {
     P_MAJOR="$V_MAJOR"; P_MINOR="$V_MINOR"; P_PATCH="$V_PATCH"; P_SUFFIX="$V_SUFFIX"
 }
 # Comparación por componentes numéricos: deja CMP en mayor|menor|igual. Una
-# prerelease publicada no se ofrece por política. Y la estable reemplaza a su
-# propio rc: terna igualada con el sufijo ignorado es una versión nueva.
+# prerelease publicada no se ofrece por política; la estable reemplaza a su
+# propio rc (terna igualada con el sufijo ignorado es una versión nueva).
 compare_published_installed() {
     CMP=igual
     for pair in "$P_MAJOR $I_MAJOR" "$P_MINOR $I_MINOR" "$P_PATCH $I_PATCH"; do

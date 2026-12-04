@@ -711,6 +711,87 @@ class ReleaseHarness(unittest.TestCase):
                 self.assertEqual(result.returncode, EXIT_BAD_CONFIG, result.stderr)
                 self.assertHits([], "una línea de dueño que no parsea no sale a la red")
 
+    # ---- La corrupción se detecta siempre, con entorno o sin él (R3-001) ----
+
+    def test_r3_corruption_is_detected_even_with_the_environment_set(self) -> None:
+        """R3-001: si el marcador existe se valida primero, aunque
+        SHELL_UPDATE_OWNER esté seteada; un marcador corrupto es exit 2 con
+        cero hits, y el entorno no lo salva ni diciendo self ni edition."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+
+        def dir_marker(p: Path) -> None:
+            p.mkdir()
+
+        def fifo_marker(p: Path) -> None:
+            os.mkfifo(p)
+
+        def dup(p: Path) -> None:
+            p.write_text("name=selene\nversion=0.1.0\nowner=self\nowner=edition\n",
+                         encoding="utf-8")
+
+        def bare_owner(p: Path) -> None:
+            p.write_text("name=selene\nversion=0.1.0\nowner\n", encoding="utf-8")
+
+        def no_name(p: Path) -> None:
+            p.write_text("version=0.1.0\nowner=self\n", encoding="utf-8")
+
+        forms = [
+            ("directorio", dir_marker, "archivo regular"),
+            ("fifo", fifo_marker, "archivo regular"),
+            ("duplicada", dup, "más de una vez"),
+            ("owner suelto", bare_owner, "mal formada"),
+            ("sin name=selene", no_name, "name=selene"),
+        ]
+        for form, build, phrase in forms:
+            for env_owner in ("self", "edition"):
+                with self.subTest(form=form, env=env_owner):
+                    prefix = self.sandbox / f"r3-{form.replace(' ', '-')}-{env_owner}"
+                    prefix.mkdir()
+                    (prefix / "VERSION").write_text("0.1.0\n", encoding="utf-8")
+                    build(prefix / ".selene-install")
+                    _ReleaseHandler.hits.clear()
+                    result = self.run_update(SHELL_UPDATE_OWNER=env_owner,
+                                             SHELL_UPDATE_URL=self.api_url,
+                                             SELENE_PREFIX=str(prefix))
+                    self.assertEqual(result.returncode, EXIT_BAD_CONFIG, result.stderr)
+                    self.assertIn(phrase, result.stderr)
+                    self.assertHits([], f"{form}/{env_owner}: corrupto no sale a la red")
+
+    # ---- Una línea owner sin "=" también es corrupta (R4-001) ----
+
+    def test_r4_a_bare_owner_line_is_corrupt_in_both_doors(self) -> None:
+        """R4-001: una línea que contenga owner pero no parsee como
+        owner=<valor no vacío> es corrupta, tenga = o no. El diagnóstico es el
+        mismo en las dos puertas, y install se niega también con --force."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        prefix = self.sandbox / "r4-owner-suelto"
+        prefix.mkdir()
+        (prefix / "VERSION").write_text("0.1.0\n", encoding="utf-8")
+        (prefix / ".selene-install").write_text("name=selene\nversion=0.1.0\nowner\n",
+                                                encoding="utf-8")
+        sentinel = prefix / "centinela.txt"
+        sentinel.write_text("no tocar\n", encoding="utf-8")
+        env = {**self.env, "SELENE_PREFIX": str(prefix)}
+
+        _ReleaseHandler.hits.clear()
+        result = self.run_update(SHELL_UPDATE_URL=self.api_url, SELENE_PREFIX=str(prefix))
+        self.assertEqual(result.returncode, EXIT_BAD_CONFIG, result.stderr)
+        self.assertIn("mal formada", result.stderr)
+        self.assertHits([], "un marcador corrupto no sale a la red")
+
+        plain = subprocess.run(["bash", str(INSTALL)], capture_output=True, text=True,
+                               env=env, timeout=60)
+        self.assertNotEqual(plain.returncode, 0, "install no adopta un marcador corrupto")
+        self.assertIn("mal formada", plain.stderr)
+
+        forced = subprocess.run(["bash", str(INSTALL), "--force"], capture_output=True,
+                                text=True, env=env, timeout=60)
+        self.assertNotEqual(forced.returncode, 0, "corrupto no se adopta ni forzado")
+        self.assertIn("mal formada", forced.stderr)
+        self.assertTrue(sentinel.exists(), "el prefijo queda intacto")
+
     # ---- La propiedad "no escribe el prefijo", también en el éxito (F8) ----
 
     def test_f8_a_successful_check_leaves_the_prefix_byte_identical(self) -> None:
