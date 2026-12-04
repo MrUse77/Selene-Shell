@@ -24,6 +24,20 @@ RUNTIME_PATHS=(shell.qml Components Modules Services shell.json VERSION)
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 info() { printf '  %s\n' "$*"; }
 
+# El marcador se parte por "=" con read -r, sin regex: `name=selene` responde
+# si el árbol es de Selene (adoptabilidad) y `owner=` declara quién manda
+# (`self`/`edition`; su ausencia es un marcador viejo y queda en self).
+marker_value() {
+    [ -r "$2" ] || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        key="${line%%=*}"; value="${line#*=}"
+        if [ "$line" != "$key" ] && [ "$key" = "$1" ]; then
+            printf '%s\n' "$value"
+            return 0
+        fi
+    done < "$2"
+}
+
 for arg in "$@"; do
     case "$arg" in
         --force) FORCE=1 ;;
@@ -56,6 +70,26 @@ if { [ -e "$PREFIX" ] || [ -L "$PREFIX" ]; } && ! is_selene_tree "$PREFIX"; then
   Si no querés tocar ese directorio, elegí otro prefijo:
     SELENE_PREFIX=/otra/ruta $0"
     fi
+fi
+
+# Adoptabilidad y política son preguntas distintas (Fase 2): `name=selene`
+# acredita que el árbol es de Selene, pero `owner=edition` declara que manda
+# la edición. Nuestro instalador no lo adopta, igual que ante la ausencia del
+# marcador. Un marcador sin clave owner es viejo: lo escribió este script.
+if { [ -e "$PREFIX" ] || [ -L "$PREFIX" ]; } && is_selene_tree "$PREFIX"; then
+    owner="$(marker_value owner "$PREFIX/$MARKER" || true)"
+    case "$owner" in
+        ""|self) ;;
+        *)
+            if [ "$FORCE" = 1 ]; then
+                info "el marcador declara owner=$owner; --force: se respalda y se reemplaza"
+            else
+                die "el árbol pertenece a la edición (owner=$owner): no se adopta: $PREFIX
+  Si igual querés reemplazarlo:
+    SELENE_PREFIX=\"$PREFIX\" $0 --force"
+            fi
+            ;;
+    esac
 fi
 
 # ---- Requisitos ----
@@ -116,11 +150,13 @@ for path in "${RUNTIME_PATHS[@]}"; do
 done
 
 # El marcador es lo que `uninstall.sh` exige antes de borrar y lo que este
-# script exige antes de mover un prefijo existente.
+# script exige antes de mover un prefijo existente. La línea owner=self
+# declara quién manda (Fase 2): un árbol que instalamos nosotros es nuestro.
 {
     printf 'name=selene\n'
     printf 'version=%s\n' "$(cat "$REPO_DIR/VERSION" 2>/dev/null || printf 'desconocida')"
     printf 'installed_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'desconocido')"
+    printf 'owner=self\n'
 } > "$staging/$MARKER"
 
 # `shell.json` es config del usuario: si existe, entra encima del default.

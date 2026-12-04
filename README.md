@@ -174,15 +174,23 @@ instalar sigue siendo trabajo de `install.sh`, que preserva tu `shell.json`.
 El dueño del árbol **no se declara en `shell.json`** (ninguna clave de
 política vive en ese archivo): sale de la cadena
 **`SHELL_UPDATE_OWNER` → línea `owner=` del marcador `.selene-install` →
-`self`**. El instalador deja ese marcador en el prefijo con el nombre, la
-versión y la fecha; la edición puede agregarle una línea `owner=edition`, y
-así declara su dueñez en el único archivo que ya acredita que el árbol es de
-Selene.
+`self`**. En el marcador son dos claves con dos preguntas: `name=selene`
+responde «¿este árbol es de Selene?» (adoptabilidad) y `owner=self|edition`
+responde «¿quién manda?» (política).
 
 - `self` (el default de siempre): la consulta procede.
 - `edition`: el árbol pertenece a la edición de MoonArch y no se actualiza por
   su cuenta; se actualiza instalando una edición nueva. `update.sh` lo informa
   y termina con exit `3`, sin siquiera salir a la red.
+
+Fase 2: un prefijo **sin marcador** no se sabe de quién es — hoy la ausencia
+del marcador es justo lo que hace que `install.sh` se niegue —, así que
+`update.sh` lo trata como de la edición (exit `3`, sin red; la salida es
+reinstalar con `install.sh`, que deja el marcador). Un marcador viejo **sin
+clave `owner`** lo escribió nuestro instalador: es `self`. Y `install.sh`
+escribe `owner=self` al instalar, de modo que un árbol instalado por nosotros
+queda actualizable; ante `owner=edition` el instalador se niega igual que
+ante la ausencia del marcador (con `--force` respalda y reemplaza).
 
 Un valor presente que no sea exactamente `self` o `edition` —venga del
 entorno o del marcador— es un error de configuración (exit `2`, sin red y sin

@@ -327,6 +327,77 @@ class InstallerContracts(unittest.TestCase):
         version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
         self.assertIn("name=selene", content)
         self.assertIn(f"version={version}", content)
+        # Fase 2 (S24): un árbol que instalamos nosotros es nuestro; el
+        # instalador declara quién manda en el marcador que ya genera.
+        self.assertIn("owner=self", content,
+                      "la instalación desde cero declara owner=self")
+
+    # ---- Fase 2: dos claves, dos preguntas (S22-S24) ----
+
+    def write_marker(self, owner: str | None = None) -> None:
+        """Un marcador como el que dejaría (o no) una instalación."""
+        self.prefix.mkdir(parents=True, exist_ok=True)
+        lines = ["name=selene\n", "version=0.1.0\n", "installed_at=x\n"]
+        if owner is not None:
+            lines.append(f"owner={owner}\n")
+        (self.prefix / MARKER).write_text("".join(lines), encoding="utf-8")
+
+    def test_fase2_an_edition_marker_is_not_adoptable(self) -> None:
+        """`owner=edition` declara que manda la edición: el instalador se niega
+        exactamente como ante la ausencia del marcador."""
+        for owner in ("edition", "banana"):
+            with self.subTest(owner=owner):
+                self.write_marker(owner)
+                (self.prefix / "notas.txt").write_text("no tocar\n", encoding="utf-8")
+
+                result = self.run_script(INSTALL)
+
+                self.assertNotEqual(result.returncode, 0,
+                                    f"owner={owner} no se adopta sin más")
+                self.assertIn("--force", result.stderr,
+                              "el rechazo debe nombrar su salida ejecutable")
+                self.assertIn("owner=", result.stderr)
+                self.assertTrue((self.prefix / "notas.txt").exists(),
+                                "no debe mover un árbol que no adopta")
+                self.assertEqual(list(self.prefix.parent.glob("selene.bak.*")), [],
+                                 "no debe respaldar un árbol que no adopta")
+
+    def test_fase2_force_adopts_an_edition_marker(self) -> None:
+        """Con --force el respaldo previo se respeta y el árbol se reemplaza;
+        el marcador nuevo queda declarando owner=self."""
+        self.write_marker("edition")
+        (self.prefix / "notas.txt").write_text("respaldar\n", encoding="utf-8")
+
+        result = self.run_script(INSTALL, "--force")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreaterEqual(len(list(self.prefix.parent.glob("selene.bak.*"))), 1,
+                                "el árbol previo tiene que quedar respaldado")
+        self.assertIn("owner=self", (self.prefix / MARKER).read_text(encoding="utf-8"))
+
+    def test_fase2_a_self_marker_is_adoptable(self) -> None:
+        self.write_marker("self")
+        config = self.prefix / "shell.json"
+        config.write_text('{"themeCommand": "mío"}\n', encoding="utf-8")
+
+        result = self.run_script(INSTALL)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(config.read_text(encoding="utf-8"), '{"themeCommand": "mío"}\n')
+
+    def test_fase2_an_old_marker_without_owner_is_adoptable(self) -> None:
+        """Un marcador viejo, sin clave owner, lo escribió nuestro instalador:
+        se adopta, y la reinstalación lo deja declarando owner=self."""
+        self.write_marker(None)
+        config = self.prefix / "shell.json"
+        config.write_text('{"themeCommand": "viejo"}\n', encoding="utf-8")
+
+        result = self.run_script(INSTALL)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(config.read_text(encoding="utf-8"), '{"themeCommand": "viejo"}\n')
+        self.assertIn("owner=self", (self.prefix / MARKER).read_text(encoding="utf-8"),
+                      "la reinstalación declara quién manda")
 
     def test_uninstall_refuses_a_foreign_directory_that_looks_like_ours(self) -> None:
         foreign = self.home / "ajeno"

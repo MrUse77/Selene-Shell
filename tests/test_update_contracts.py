@@ -14,6 +14,7 @@ import functools
 import json
 import os
 import shutil
+import subprocess
 import ssl
 import subprocess
 import tempfile
@@ -23,6 +24,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = Path(__file__).resolve().parent.parent
 UPDATE = ROOT / "update.sh"
+INSTALL = ROOT / "install.sh"
 SHELL_JSON = ROOT / "shell.json"
 README = ROOT / "README.md"
 SPEC = ROOT / "odd" / "tasks" / "update-ownership.md"
@@ -243,7 +245,101 @@ class ReleaseHarness(unittest.TestCase):
         self.assertEqual(_ReleaseHandler.hits, expected,
                          msg or "el script pidió del servidor algo distinto de lo esperado")
 
-    # ---- El portón de política va primero (S3) ----
+    # ---- El portón de política va primero (S3/S22/S23) ----
+
+    def test_s23_without_a_marker_the_tree_is_treated_as_edition(self) -> None:
+        """Un prefijo del que no se sabe nada no se actualiza: fail-closed, la
+        salida es reinstalar con install.sh (S23)."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.seed_prefix("0.1.0")
+        (self.prefix / ".selene-install").unlink()
+        before = self.snapshot(self.prefix)
+
+        result = self.run_update(SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_DENIED_EDITION, result.stderr)
+        self.assertIn("edición", result.stdout)
+        self.assertIn("install.sh", result.stdout, "la salida declarada es reinstalar")
+        self.assertHits([], "sin marcador no hay red")
+        self.assertEqual(self.snapshot(self.prefix), before, "denegar no toca el prefijo")
+
+        # Un prefijo vacío por completo tampoco se sabe de quién es.
+        empty = self.sandbox / "vacio"
+        empty.mkdir()
+        result = self.run_update(SHELL_UPDATE_URL=self.api_url,
+                                 SELENE_PREFIX=str(empty))
+        self.assertEqual(result.returncode, EXIT_DENIED_EDITION, result.stderr)
+        self.assertHits([])
+
+    def test_s24_an_old_marker_without_owner_is_self(self) -> None:
+        """Un marcador viejo, sin clave owner, lo escribió nuestro instalador:
+        es self (S24)."""
+        self.start_server()
+        self.set_release_tag("v0.1.0")
+        self.seed_prefix("0.1.0")   # marcador sin línea owner
+
+        result = self.run_update(SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+        self.assertIn("al día", result.stdout)
+        self.assertHits([API_PATH])
+
+    def test_s23_a_hanging_symlink_marker_is_unreadable(self) -> None:
+        """Un symlink colgante no es "sin marcador": existe como entrada y no
+        se puede leer; el portón falla cerrado (exit 2, sin red)."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.seed_prefix("0.1.0")
+        marker = self.prefix / ".selene-install"
+        marker.unlink()
+        marker.symlink_to(self.sandbox / "no-existe")
+
+        result = self.run_update(SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_BAD_CONFIG, result.stderr)
+        self.assertHits([], "un marcador ilegible no habilita la consulta")
+
+    def test_s21_the_environment_owner_beats_an_absent_marker(self) -> None:
+        """El entorno gana sobre la cadena del marcador: con SHELL_UPDATE_OWNER
+       =self un árbol sin marcador consulta igual, y con edition niega."""
+        self.start_server()
+        self.set_release_tag("v0.1.0")
+        self.seed_prefix("0.1.0")
+        (self.prefix / ".selene-install").unlink()
+
+        result = self.run_update(SHELL_UPDATE_OWNER="self", SHELL_UPDATE_URL=self.api_url)
+        self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+        self.assertHits([API_PATH])
+
+        _ReleaseHandler.hits.clear()
+        result = self.run_update(SHELL_UPDATE_OWNER="edition", SHELL_UPDATE_URL=self.api_url)
+        self.assertEqual(result.returncode, EXIT_DENIED_EDITION, result.stderr)
+        self.assertHits([])
+
+    def test_s24_a_tree_installed_by_install_sh_stays_updatable(self) -> None:
+        """El caso que ata S24: un árbol instalado por nuestro install.sh queda
+        actualizable — update.sh contra el servidor falso da 0 o 5, nunca 3."""
+        # El sandbox crea el prefijo vacío: un prefijo sin marcador no es
+        # adoptable, así que el install corre sobre un directorio nuevo.
+        shutil.rmtree(self.prefix)
+        result = subprocess.run(
+            ["bash", str(INSTALL)],
+            capture_output=True, text=True, env=self.env, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        marker = (self.prefix / ".selene-install").read_text(encoding="utf-8")
+        self.assertIn("owner=self", marker,
+                      "nuestro instalador declara quién manda en el árbol que instala")
+
+        self.start_server()
+        self.set_release_tag("v0.1.0")
+        result = self.run_update(SHELL_UPDATE_URL=self.api_url)
+
+        self.assertIn(result.returncode, (EXIT_OK, EXIT_NEW_VERSION), result.stderr)
+        self.assertNotEqual(result.returncode, EXIT_DENIED_EDITION,
+                            "un árbol que instalamos nosotros no puede quedar tratado como ajeno")
+        self.assertHits([API_PATH])
 
     def test_s3_edition_denies_before_any_network(self) -> None:
         """La URL declarada apunta al servidor real del harness: si el script
@@ -447,13 +543,14 @@ class ReleaseHarness(unittest.TestCase):
         result = self.run_update(SHELL_UPDATE_URL=self.api_url)
         self.assertEqual(result.returncode, EXIT_UNDETERMINED, result.stderr)
 
-        # Sin VERSION ni marcador, el prefijo no es una instalación de Selene.
+        # Sin marcador no se sabe quién manda: el portón falla cerrado (S23)
+        # antes de preguntarse por la versión.
         marker.unlink()
         _ReleaseHandler.hits.clear()
         result = self.run_update(SHELL_UPDATE_URL=self.api_url)
-        self.assertEqual(result.returncode, EXIT_UNDETERMINED, result.stderr)
-        self.assertIn("Selene", result.stderr, "se dice que el prefijo no es de Selene")
-        self.assertHits([], "sin versión local no hace falta salir a la red")
+        self.assertEqual(result.returncode, EXIT_DENIED_EDITION, result.stderr)
+        self.assertIn("edición", result.stdout)
+        self.assertHits([], "sin marcador no hay red ni preguntas de versión")
 
     def test_s16_the_marker_is_ignored_when_version_exists(self) -> None:
         self.start_server()
