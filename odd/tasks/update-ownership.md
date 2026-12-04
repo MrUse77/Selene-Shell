@@ -183,3 +183,47 @@ S15. **Los tests no pueden ser garantías falsas.** El caso «edition no sale a 
   fuera del temporal ejecutando un `install.sh` ajeno. Además el mensaje de éxito
   miente. La lineage se abandonó por disposición del operador y se abre un review
   nuevo sobre el candidato corregido.
+
+## Fase 1: el artefacto se achica (supersede S4 y S10-S15)
+
+Dos verificaciónes independientes encontraron que `--apply` concentra todos los
+defectos graves: redirects seguidos, extracción que sale del temporal, scratch
+propio dentro del directorio de extracción (ruta de ejecución de código
+reproducida), URL verificada contra sí misma y éxito sin relectura. Cada
+corrección abrió un hermano del mismo defecto.
+
+S16. **Un solo trabajo.** `update.sh` consulta la última versión publicada y la
+     compara con la instalada. No descarga el árbol, no extrae, no ejecuta, no
+     escribe el prefijo. Se eliminan `--apply`, `--dry-run`, el tarball, la
+     extracción y los exit codes 6, 7, 8 y 9.
+
+S17. **Sin parseo de JSON.** Ningún dato se lee de `shell.json`: un escáner de
+     texto sobre JSON tiene una familia infinita de bypasses — se cerraron el
+     multilínea y después el escape `\u0075`. El dueño sale de
+     `SHELL_UPDATE_OWNER` → la línea `owner=` de `$PREFIX/.selene-install` →
+     `self`. Un valor presente que no sea exactamente `self` o `edition` es error
+     de configuración: exit `2`, sin red. La URL sale de `SHELL_UPDATE_URL` o del
+     default; tampoco de JSON.
+
+S18. **Sin redirects.** La consulta usa `--proto '=https' --max-redirs 0`, rechaza
+     userinfo en la URL y acota el tamaño de la respuesta. Un 302 no se sigue,
+     aunque el resto de la URL sea impecable.
+
+S19. **Comparación sin depender de la aritmética del shell.** Los componentes se
+     acotan antes de comparar: un `99999999999999999999` no puede hacer fallar
+     `[` en silencio y reportar «al día».
+
+S20. **Exit codes finales:** `0` al día, `2` configuración inválida, `3` dueño
+     edición, `4` no se pudo determinar, `5` hay versión nueva.
+
+S21. **Tests.** Se borran los de `--apply`. Quedan sólo pruebas de comportamiento,
+     y se agregan: dueño declarado en el marcador, dueño inválido en el marcador
+     → `2`, el entorno gana sobre el marcador, un componente gigante no rompe la
+     comparación, y un 302 de la API no se sigue.
+
+## Tasks
+
+- T9 — `update.sh` según S16-S20: borrar `--apply` y todo lo que colgaba de él.
+- T10 — tests según S21, borrando los del camino eliminado.
+- T11 — README y `shell.json`: el contrato nuevo (marcador + entorno), sin claves
+  de política en JSON.
