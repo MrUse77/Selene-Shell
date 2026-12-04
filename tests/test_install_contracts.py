@@ -360,23 +360,22 @@ class InstallerContracts(unittest.TestCase):
 
     def test_fase2_an_edition_marker_is_not_adoptable(self) -> None:
         """`owner=edition` declara que manda la edición: el instalador se niega
-        exactamente como ante la ausencia del marcador."""
-        for owner in ("edition", "banana"):
-            with self.subTest(owner=owner):
-                self.write_marker(owner)
-                (self.prefix / "notas.txt").write_text("no tocar\n", encoding="utf-8")
+        exactamente como ante la ausencia del marcador (con `--force` respalda
+        y reemplaza). Un valor que no sea self o edition ya no tiene ese
+        escape: es corrupto (test_r5)."""
+        self.write_marker("edition")
+        (self.prefix / "notas.txt").write_text("no tocar\n", encoding="utf-8")
 
-                result = self.run_script(INSTALL)
+        result = self.run_script(INSTALL)
 
-                self.assertNotEqual(result.returncode, 0,
-                                    f"owner={owner} no se adopta sin más")
-                self.assertIn("--force", result.stderr,
-                              "el rechazo debe nombrar su salida ejecutable")
-                self.assertIn("owner=", result.stderr)
-                self.assertTrue((self.prefix / "notas.txt").exists(),
-                                "no debe mover un árbol que no adopta")
-                self.assertEqual(list(self.prefix.parent.glob("selene.bak.*")), [],
-                                 "no debe respaldar un árbol que no adopta")
+        self.assertNotEqual(result.returncode, 0, "owner=edition no se adopta sin más")
+        self.assertIn("--force", result.stderr,
+                      "el rechazo debe nombrar su salida ejecutable")
+        self.assertIn("owner=", result.stderr)
+        self.assertTrue((self.prefix / "notas.txt").exists(),
+                        "no debe mover un árbol que no adopta")
+        self.assertEqual(list(self.prefix.parent.glob("selene.bak.*")), [],
+                         "no debe respaldar un árbol que no adopta")
 
     def test_fase2_force_adopts_an_edition_marker(self) -> None:
         """Con --force el respaldo previo se respeta y el árbol se reemplaza;
@@ -528,6 +527,21 @@ class InstallerContracts(unittest.TestCase):
                                  "la config queda intacta")
                 self.assertEqual(list(self.prefix.parent.glob("selene.bak.*")), [],
                                  "sin respaldo: nada se reemplazó")
+
+    def test_r5_an_invalid_owner_value_is_not_adoptable_even_with_force(self) -> None:
+        """R5: owner=banana no es exactamente self ni edition → corrupto, con el
+        mismo diagnóstico en las dos puertas y sin escape --force."""
+        for extra in ([], ["--force"]):
+            with self.subTest(extra=extra):
+                self.write_marker("banana")
+                (self.prefix / "notas.txt").write_text("no tocar\n", encoding="utf-8")
+
+                result = self.run_script(INSTALL, *extra)
+                self.assertNotEqual(result.returncode, 0,
+                                    "banana no se adopta, con o sin --force")
+                self.assertIn('sólo "self" o "edition"', result.stderr)
+                self.assertTrue((self.prefix / "notas.txt").exists(),
+                                "el árbol queda intacto")
 
     def test_uninstall_refuses_a_foreign_directory_that_looks_like_ours(self) -> None:
         foreign = self.home / "ajeno"

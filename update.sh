@@ -87,6 +87,14 @@ marker_validate() {
         case "$owner" in
             *=*) die "el marcador $1 tiene una línea de dueño mal formada ($owner_line): el valor no puede contener =; dejá una línea owner=self|edition o borralo" ;;
         esac
+        # R5: el enum es parte de la declaración, junto a la sintaxis y antes
+        # de cualquier override del entorno: un valor que no sea exactamente
+        # self o edition es corrupto, con el mismo diagnóstico en las dos
+        # puertas (sin escape --force en install).
+        case "$owner" in
+            self|edition) ;;
+            *) die "el marcador $1 declara owner \"$owner\": sólo \"self\" o \"edition\" son válidos; dejá una línea owner=self|edition o borralo" ;;
+        esac
     fi
     OWNER="$owner"
 }

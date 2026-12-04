@@ -793,6 +793,43 @@ class ReleaseHarness(unittest.TestCase):
                     self.assertIn(phrase, result.stderr)
                     self.assertHits([], f"{form}/{env_owner}: corrupto no sale a la red")
 
+    # ---- El enum es parte de la declaración, antes de cualquier override (R5) ----
+
+    def test_r5_an_invalid_owner_value_is_corrupt_even_with_the_environment_set(self) -> None:
+        """R5: owner=banana no es exactamente self ni edition → corrupto, y el
+        enum se valida en marker_validate ANTES de resolver el override del
+        entorno: con SHELL_UPDATE_OWNER seteado tampoco sale a la red."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        phrase = 'sólo "self" o "edition"'
+
+        for env_owner in ("self", "edition"):
+            with self.subTest(env=env_owner):
+                prefix = self.sandbox / f"r5-banana-{env_owner}"
+                prefix.mkdir()
+                (prefix / "VERSION").write_text("0.1.0\n", encoding="utf-8")
+                (prefix / ".selene-install").write_text(
+                    "name=selene\nversion=0.1.0\nowner=banana\n", encoding="utf-8")
+                _ReleaseHandler.hits.clear()
+                result = self.run_update(SHELL_UPDATE_OWNER=env_owner,
+                                         SHELL_UPDATE_URL=self.api_url,
+                                         SELENE_PREFIX=str(prefix))
+                self.assertEqual(result.returncode, EXIT_BAD_CONFIG, result.stderr)
+                self.assertIn(phrase, result.stderr)
+                self.assertHits([], f"banana + env={env_owner} no sale a la red")
+
+        with self.subTest(env="sin entorno"):
+            prefix = self.sandbox / "r5-banana-sin-entorno"
+            prefix.mkdir()
+            (prefix / "VERSION").write_text("0.1.0\n", encoding="utf-8")
+            (prefix / ".selene-install").write_text(
+                "name=selene\nversion=0.1.0\nowner=banana\n", encoding="utf-8")
+            _ReleaseHandler.hits.clear()
+            result = self.run_update(SHELL_UPDATE_URL=self.api_url, SELENE_PREFIX=str(prefix))
+            self.assertEqual(result.returncode, EXIT_BAD_CONFIG, result.stderr)
+            self.assertIn(phrase, result.stderr)
+            self.assertHits([])
+
     # ---- Una línea owner sin "=" también es corrupta (R4-001) ----
 
     def test_r4_a_bare_owner_line_is_corrupt_in_both_doors(self) -> None:
