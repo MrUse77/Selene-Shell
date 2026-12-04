@@ -19,7 +19,11 @@ MARKER=".selene-install"
 
 # Lo único que la shell necesita en runtime. Tests, diseño y documentación
 # quedan afuera a propósito: no se instalan en el equipo del usuario.
-RUNTIME_PATHS=(shell.qml Components Modules Services shell.json VERSION)
+# El ciclo completo viaja con la instalación: sin estos, una máquina con
+# Selene instalada no tiene con qué actualizarse ni desinstalarse, y
+# update.sh/uninstall.sh sourcean scripts/prefix.sh desde su propio dir.
+RUNTIME_PATHS=(shell.qml Components Modules Services shell.json VERSION
+               update.sh uninstall.sh scripts)
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 info() { printf '  %s\n' "$*"; }
