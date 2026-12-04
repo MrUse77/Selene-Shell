@@ -97,10 +97,9 @@ class TheArtifact(unittest.TestCase):
 
     def test_s2_the_settings_declare_the_owner_and_the_url(self) -> None:
         config = json.loads(read("shell.json"))
-        self.assertIsNone(config.get("updateOwner"),
-                          "updateOwner se declara en null: el default es self")
-        self.assertIsNone(config.get("updateUrl"),
-                          "updateUrl se declara en null: hay default en el script")
+        for key in ("updateOwner", "updateUrl"):
+            self.assertIn(key, config, f"la clave {key} tiene que estar declarada")
+            self.assertIsNone(config[key], f"{key} se declara en null")
 
     def test_s8_the_readme_documents_the_contract(self) -> None:
         readme = read("README.md")
@@ -109,9 +108,10 @@ class TheArtifact(unittest.TestCase):
                        "no se integra"):
             self.assertIn(needle, readme, f"el README no documenta {needle!r}")
 
-    def test_the_spec_records_both_corrections(self) -> None:
+    def test_the_spec_records_the_corrections(self) -> None:
         spec = read("odd/tasks/update-ownership.md")
-        for needle in ("L5", "L6", "L7", "--apply", "--check", "isTrustedReleaseUrl"):
+        for needle in ("L5", "L6", "L7", "L8", "S10", "S14", "--apply", "--check",
+                       "isTrustedReleaseUrl"):
             self.assertIn(needle, spec)
 
 
@@ -126,6 +126,21 @@ class _ReleaseHandler(SimpleHTTPRequestHandler):
 
     def log_message(self, *args: object) -> None:
         pass
+
+
+class _RedirectingHandler(_ReleaseHandler):
+    """Servidor que responde el tarball con un 302 real hacia otro path: si el
+    cliente lo sigue, el hit queda registrado y la prueba lo ve."""
+
+    def do_GET(self) -> None:
+        _ReleaseHandler.hits.append(self.path)
+        if "/archive/refs/tags/" in self.path:
+            port = self.server.server_address[1]  # type: ignore[attr-defined]
+            self.send_response(302)
+            self.send_header("Location", f"https://127.0.0.1:{port}/elsewhere/evil.tar.gz")
+            self.end_headers()
+            return
+        SimpleHTTPRequestHandler.do_GET(self)
 
 
 @unittest.skipIf(shutil.which("openssl") is None, "hace falta openssl para el TLS del servidor falso")
@@ -161,7 +176,7 @@ class ReleaseHarness(unittest.TestCase):
 
     # ---- Servidor falso (TLS con certificado propio, sin red real) ----
 
-    def start_server(self) -> None:
+    def start_server(self, redirect_tarball: bool = False) -> None:
         cert = self.sandbox / "cert.pem"
         key = self.sandbox / "key.pem"
         subprocess.run(
@@ -171,7 +186,8 @@ class ReleaseHarness(unittest.TestCase):
              "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost"],
             check=True, capture_output=True, timeout=60,
         )
-        handler = functools.partial(_ReleaseHandler, directory=str(self.docroot))
+        handler_class = _RedirectingHandler if redirect_tarball else _ReleaseHandler
+        handler = functools.partial(handler_class, directory=str(self.docroot))
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert, key)
@@ -207,9 +223,11 @@ class ReleaseHarness(unittest.TestCase):
                        "html_url": f"https://github.com/{REPO_PATH}/releases/tag/{tag}"}
         endpoint.write_text(json.dumps(payload) + "\n", encoding="utf-8")
 
-    def put_tarball(self, tag: str, tarball_version: str | None = None) -> None:
+    def put_tarball(self, tag: str, tarball_version: str | None = None,
+                    install_body: str | None = None) -> None:
         """Prepara y publica el tarball del release, con wrapper de directorio
-        como los archives de GitHub y el install.sh real adentro."""
+        como los archives de GitHub y el install.sh real adentro. Con
+        `install_body` se usa un install.sh falso, para mentir o para fallar."""
         tag_norm = tag.removeprefix("v")
         wrapper = self.sandbox / f"Selene-Shell-{tag_norm}"
         if wrapper.exists():
@@ -220,7 +238,10 @@ class ReleaseHarness(unittest.TestCase):
         (wrapper / "shell.qml").write_text("// árbol de relleno para el harness\n", encoding="utf-8")
         for runtime in ("Components", "Modules", "Services"):
             (wrapper / runtime).mkdir()
-        shutil.copy2(INSTALL, wrapper / "install.sh")
+        if install_body is None:
+            shutil.copy2(INSTALL, wrapper / "install.sh")
+        else:
+            (wrapper / "install.sh").write_text(install_body, encoding="utf-8")
         (wrapper / "scripts").mkdir()
         shutil.copy2(PREFIX_SH, wrapper / "scripts" / "prefix.sh")
 
@@ -268,18 +289,18 @@ class ReleaseHarness(unittest.TestCase):
     # ---- El portón de política va primero (S3) ----
 
     def test_s3_edition_denies_before_any_network(self) -> None:
+        """La URL declarada apunta al servidor real del harness: si el script
+        consultara algo antes de negar, acá se ve."""
         self.start_server()
         self.set_release_tag("v9.9.9")
         self.seed_prefix("0.1.0")
         self.write_settings({"updateOwner": "edition"})
-        before = sorted(p.name for p in self.prefix.rglob("*"))
+        before = self.snapshot(self.prefix)
 
-        # La URL declarada es basura a propósito: si el script la consultara,
-        # el exit code sería otro.
         for mode in ("--check", "--apply"):
             with self.subTest(mode=mode):
                 _ReleaseHandler.hits.clear()
-                result = self.run_update(mode, SHELL_UPDATE_URL="no-es-una-url")
+                result = self.run_update(mode, SHELL_UPDATE_URL=self.api_url)
                 self.assertEqual(result.returncode, EXIT_DENIED_EDITION, result.stderr)
                 self.assertIn("edición", result.stdout,
                               "el mensaje tiene que decir a quién pertenece el árbol")
@@ -288,8 +309,222 @@ class ReleaseHarness(unittest.TestCase):
                 self.assertNotIn("--force", result.stdout + result.stderr,
                                  "una denegación no ofrece salidas que no existen")
                 self.assertHits([], "la negativa es previa y barata: sin red")
-        self.assertEqual(sorted(p.name for p in self.prefix.rglob("*")), before,
+        self.assertEqual(self.snapshot(self.prefix), before,
                          "denegar no puede tocar el árbol")
+
+    # ---- El portón falla cerrado (S10) ----
+
+    def test_s10_a_multiline_owner_value_is_still_read(self) -> None:
+        """El valor puede vivir en la línea de abajo: un sed línea por línea lo
+        leía como ausente y un árbol de la edición salía a la red."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.seed_prefix("0.1.0")
+        (self.prefix / "shell.json").write_text(
+            '{\n  "updateOwner":\n    "edition"\n}\n', encoding="utf-8")
+
+        result = self.run_update(SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_DENIED_EDITION, result.stderr)
+        self.assertIn("edición", result.stdout)
+        self.assertHits([], "el dueño edition no consulta nada")
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0,
+                     "como root, chmod 000 sigue siendo legible")
+    def test_s10_an_unreadable_settings_file_fails_closed(self) -> None:
+        """Archivo presente pero ilegible: un typo de permisos no puede
+        habilitar actualizaciones en silencio. Exit 2, sin red."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.seed_prefix("0.1.0")
+        self.write_settings({"updateOwner": "self"})
+        (self.prefix / "shell.json").chmod(0o000)
+
+        result = self.run_update(SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_BAD_USAGE, result.stderr)
+        self.assertIn("shell.json", result.stderr)
+        self.assertHits([], "sin declaración de dueño confiable no hay red")
+
+    def test_s10_an_owner_value_that_is_not_exact_fails_closed(self) -> None:
+        """"Edition" con mayúscula, o cualquier otra cosa, no cae al default:
+        es un error de configuración con exit 2 y sin red."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.seed_prefix("0.1.0")
+
+        for value in ("Edition", "auto", "self;touch /tmp/pwned"):
+            with self.subTest(value=value):
+                _ReleaseHandler.hits.clear()
+                self.write_settings({"updateOwner": value})
+                result = self.run_update(SHELL_UPDATE_URL=self.api_url)
+                self.assertEqual(result.returncode, EXIT_BAD_USAGE, result.stderr)
+                self.assertIn("self", result.stderr)
+                self.assertHits([], "un dueño inválido no sale a la red")
+
+    # ---- Sin redirects y sin userinfo (S11) ----
+
+    def test_s11_a_redirect_is_not_followed(self) -> None:
+        """El tarball responde 302 hacia otro path del mismo servidor; si curl
+        lo siguiera, bajaría y ejecutaría el install.sh del tarball evil."""
+        self.start_server(redirect_tarball=True)
+        self.set_release_tag("v0.2.0")
+        self.seed_prefix("0.1.0")
+
+        evil_tree = self.sandbox / "evil-tree"
+        evil_tree.mkdir()
+        (evil_tree / "VERSION").write_text("0.2.0\n", encoding="utf-8")
+        (evil_tree / "install.sh").write_text(
+            f'#!/bin/sh\ntouch "{self.sandbox}/evil-installed"\n', encoding="utf-8")
+        elsewhere = self.docroot / "elsewhere"
+        elsewhere.mkdir(parents=True)
+        with tarfile.open(elsewhere / "evil.tar.gz", "w:gz") as tar:
+            tar.add(evil_tree, arcname="Evil-Shell")
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_APPLY_URL, result.stderr)
+        self.assertHits([API_PATH, f"{ARCHIVE_PATH}/v0.2.0.tar.gz"],
+                        "el 302 no se sigue: nunca se pide /elsewhere/evil.tar.gz")
+        self.assertFalse((self.sandbox / "evil-installed").exists(),
+                         "el install.sh del tarball evil no puede correr")
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(), "0.1.0")
+
+    # ---- La extracción no sale del temporal (S12) ----
+
+    def test_s12_an_absolute_symlink_member_cannot_escape(self) -> None:
+        """Un tarball con un único symlink absoluto hacía que la detección del
+        árbol lo siga y se ejecute un install.sh de afuera."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.seed_prefix("0.1.0")
+
+        outside = self.sandbox / "outside"
+        outside.mkdir()
+        (outside / "VERSION").write_text("0.2.0\n", encoding="utf-8")
+        (outside / "install.sh").write_text(
+            f'#!/bin/sh\ntouch "{self.sandbox}/outside-installed"\n', encoding="utf-8")
+
+        target = self.docroot / f"{REPO_PATH}/archive/refs/tags"
+        target.mkdir(parents=True, exist_ok=True)
+        escape = tarfile.TarInfo("Selene-Shell-0.2.0")
+        escape.type = tarfile.SYMTYPE
+        escape.linkname = str(outside)
+        with tarfile.open(target / "v0.2.0.tar.gz", "w:gz") as tar:
+            tar.addfile(escape)
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_APPLY_VERSION, result.stderr)
+        self.assertFalse((self.sandbox / "outside-installed").exists(),
+                         "el install.sh de afuera no puede correr")
+        self.assertEqual((outside / "VERSION").read_text(encoding="utf-8").strip(), "0.2.0",
+                         "nada de afuera se lee ni se toca")
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(), "0.1.0")
+
+    def test_s12_a_symlinked_install_sh_is_not_run(self) -> None:
+        """Un árbol real cuyo install.sh es un symlink a un script de afuera
+        tampoco se ejecuta."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.seed_prefix("0.1.0")
+
+        outside = self.sandbox / "outside"
+        outside.mkdir()
+        (outside / "instalar").write_text(
+            f'#!/bin/sh\ntouch "{self.sandbox}/outside-installed"\n', encoding="utf-8")
+
+        wrapper = self.sandbox / "Selene-Shell-0.2.0"
+        wrapper.mkdir()
+        (wrapper / "VERSION").write_text("0.2.0\n", encoding="utf-8")
+        for runtime in ("Components", "Modules", "Services"):
+            (wrapper / runtime).mkdir()
+        (wrapper / "install.sh").symlink_to(outside / "instalar")
+
+        target = self.docroot / f"{REPO_PATH}/archive/refs/tags"
+        target.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(target / "v0.2.0.tar.gz", "w:gz") as tar:
+            tar.add(wrapper, arcname=wrapper.name)
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_APPLY_VERSION, result.stderr)
+        self.assertFalse((self.sandbox / "outside-installed").exists(),
+                         "el install.sh enlazado de afuera no puede correr")
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(), "0.1.0")
+
+    # ---- El éxito se prueba, no se asume (S13) ----
+
+    def test_s13_a_silent_install_sh_cannot_claim_success(self) -> None:
+        """Un install.sh que sale 0 sin tocar el prefijo no puede imprimir
+        "Listo": se relee $PREFIX/VERSION y se exige el tag, con exit 8 si
+        miente."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0", install_body="#!/bin/sh\nexit 0\n")
+        self.seed_prefix("0.1.0")
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_APPLY_INSTALL, result.stderr)
+        self.assertIn("0.1.0", result.stderr, "el mensaje tiene que decir qué quedó")
+        self.assertIn("0.2.0", result.stderr, "el mensaje tiene que decir qué se esperaba")
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(), "0.1.0")
+
+    def test_s15_a_failing_install_sh_reports_8(self) -> None:
+        """El camino de exit 8 se ejercita de verdad: un install.sh del tarball
+        que falla termina en 8 y el prefijo queda como estaba."""
+        self.start_server()
+        self.set_release_tag("v0.2.0")
+        self.put_tarball("v0.2.0", install_body="#!/bin/sh\nexit 3\n")
+        self.seed_prefix("0.1.0")
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_APPLY_INSTALL, result.stderr)
+        self.assertIn("falló", result.stderr)
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(), "0.1.0")
+
+    # ---- rc → final sí actualiza (S14) ----
+
+    def test_s14_a_final_release_replaces_its_own_rc(self) -> None:
+        """Instalada X.Y.Z-rc con publicado X.Y.Z estable: hay versión nueva, no
+        "al día". En --apply, la estable reemplaza a su propio rc."""
+        self.start_server()
+        self.set_release_tag("v0.3.0")
+        self.seed_prefix("0.3.0-rc1")
+
+        result = self.run_update(SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_NEW_VERSION, result.stderr)
+        self.assertIn("v0.3.0", result.stdout)
+
+        self.put_tarball("v0.3.0")
+        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+
+        self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+        self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(), "0.3.0",
+                         "la estable tiene que reemplazar a su propio rc")
+
+    # ---- Sin redirects y sin userinfo (S11, parte estática) ----
+
+    def test_s11_a_url_with_userinfo_is_rejected(self) -> None:
+        """https://github.com@evil.tld/... se lee como GitHub y conecta a otro
+        lado: userinfo rechazada antes de cualquier conexión."""
+        self.start_server()
+        self.set_release_tag("v0.1.0")
+        self.seed_prefix("0.1.0")
+
+        for mode in ("--check", "--apply"):
+            with self.subTest(mode=mode):
+                _ReleaseHandler.hits.clear()
+                result = self.run_update(
+                    mode,
+                    SHELL_UPDATE_URL=f"https://github.com@127.0.0.1:{self.port}{API_PATH}")
+                self.assertEqual(result.returncode,
+                                 EXIT_UNDETERMINED if mode == "--check" else EXIT_APPLY_URL,
+                                 result.stderr)
+                self.assertHits([], "con userinfo no se conecta a nada")
 
     def test_s2_the_environment_owner_wins_over_the_file(self) -> None:
         self.start_server()
@@ -302,13 +537,15 @@ class ReleaseHarness(unittest.TestCase):
         self.assertEqual(result.returncode, EXIT_OK, result.stderr)
         self.assertHits([API_PATH], "con dueño self la consulta procede")
 
-    def test_s2_an_unknown_owner_warns_and_uses_the_default(self) -> None:
+    def test_s2_an_unknown_owner_in_the_environment_warns_and_defaults(self) -> None:
+        """Un valor desconocido del entorno se dice y cae al default (S2). Del
+        archivo no: ahí el portón falla cerrado (S10)."""
         self.start_server()
         self.set_release_tag("v0.1.0")
         self.seed_prefix("0.1.0")
-        self.write_settings({"updateOwner": "auto"})
+        self.write_settings({"updateOwner": "self"})
 
-        result = self.run_update(SHELL_UPDATE_URL=self.api_url)
+        result = self.run_update(SHELL_UPDATE_OWNER="auto", SHELL_UPDATE_URL=self.api_url)
 
         self.assertEqual(result.returncode, EXIT_OK, result.stderr)
         self.assertIn("auto", result.stderr, "el aviso tiene que nombrar el valor")

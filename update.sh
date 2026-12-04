@@ -97,8 +97,14 @@ usage() {
 # string. El archivo es el mismo JSON que parsea Settings.qml, así que acá
 # alcanza con reconocer `"clave": "valor"`: lo que no matchea (null, un
 # booleano, JSON roto) es "ausente" y cae en el default.
+settings_body() {
+    tr '\n\r\t' '   ' 2>/dev/null < "$1"
+}
+
 setting_string() {
-    sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$1" 2>/dev/null | head -n 1
+    [ -f "$1" ] || return 0
+    body="$(settings_body "$1")" || return 0
+    printf '%s' "$body" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1
 }
 
 # Versión con forma v?<n>.<n>.<n>[-sufijo]: la deja partida en V_MAJOR,
@@ -131,12 +137,17 @@ parse_version() {
     V_PATCH="$3"
 }
 
-# Dueño del árbol: entorno → setting → self. Un valor desconocido se dice, no
-# se adivina. Con edition se niega acá, antes de resolver URL ni nada: la
-# negación es previa y no toca la red.
+# Dueño del árbol: entorno → setting → self. Un valor desconocido del entorno
+# se dice y cae al default; del archivo, no: ahí el portón falla cerrado (S10).
+# Con edition se niega acá, antes de resolver URL ni nada: la negación es
+# previa y no toca la red.
 check_owner() {
-    owner="${SHELL_UPDATE_OWNER:-}"
-    [ -n "$owner" ] || owner="$(setting_string "$SETTINGS" updateOwner)"
+    if [ -n "${SHELL_UPDATE_OWNER:-}" ]; then
+        owner="$SHELL_UPDATE_OWNER"
+    else
+        owner_from_settings
+        owner="${OWNER:-}"
+    fi
     [ -n "$owner" ] || owner="self"
     case "$owner" in
         self) ;;
@@ -152,6 +163,36 @@ check_owner() {
     esac
 }
 
+# Dueño declarado en el archivo, con el portón fallando cerrado: si el archivo
+# existe y no se puede leer, o si updateOwner declara algo que no es
+# exactamente self o edition, es un error de configuración (exit 2, sin red, sin
+# tocar el prefijo): un typo no puede habilitar actualizaciones en silencio.
+# Ausente, null, o un JSON sin la clave: sin declaración, y el default es self.
+owner_from_settings() {
+    OWNER=""
+    [ -e "$SETTINGS" ] || return 0
+    if ! body="$(settings_body "$SETTINGS")"; then
+        die "no se pudo leer $SETTINGS; sin una declaración de dueño confiable no se actualiza nada"
+    fi
+    value="$(printf '%s' "$body" | sed -n 's/.*"updateOwner"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+    if [ -n "$value" ]; then
+        case "$value" in
+            self|edition)
+                OWNER="$value"
+                ;;
+            *)
+                die "shell.json declara updateOwner \"$value\": sólo \"self\" o \"edition\" son válidos"
+                ;;
+        esac
+        return 0
+    fi
+    if printf '%s' "$body" | grep -q '"updateOwner"'; then
+        if ! printf '%s' "$body" | grep -q '"updateOwner"[[:space:]]*:[[:space:]]*null'; then
+            die "shell.json declara updateOwner con un valor que no es \"self\" ni \"edition\" ni null"
+        fi
+    fi
+}
+
 # URL de releases: entorno → setting → default. La validación es la misma idea
 # de isTrustedReleaseUrl: el path completo fija el repo, así que un espejo
 # puede cambiar el host, no el repo. Deja URL o bad_url.
@@ -165,6 +206,14 @@ resolve_url() {
         return 1
     fi
     host="${rest%%/*}"
+    case "$host" in
+        *@*)
+            # userinfo: https://github.com@evil.tld/... se lee como GitHub y
+            # conecta a otro lado. Se rechaza antes de cualquier conexión.
+            bad_url="$url"
+            return 1
+            ;;
+    esac
     path="${rest#"$host"}"
     if [ -z "$host" ] || [ "$path" != "/repos/$REPO_PATH/releases/latest" ]; then
         bad_url="$url"
@@ -211,7 +260,9 @@ installed_version() {
 # un fallo de red, una respuesta sin tag_name o un tag con otra forma son "no
 # se pudo determinar", nunca "actualizá".
 fetch_tag() {
-    payload="$(curl -fsSL --max-time 8 -H 'Accept: application/vnd.github+json' "$1" 2>/dev/null)" \
+    # --proto '=https' también acá: la URL declarada es https-only, y un 302
+    # del API no puede terminar conectándose por otro esquema.
+    payload="$(curl -fsSL --proto '=https' --max-time 8 -H 'Accept: application/vnd.github+json' "$1" 2>/dev/null)" \
         || fail "no se pudo consultar $1 (curl salió con $?)"
     [ -n "$payload" ] || fail "la respuesta de $1 está vacía"
     tag="$(printf '%s\n' "$payload" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
@@ -225,9 +276,11 @@ fetch_tag() {
 }
 
 # Comparación por componentes numéricos (no sort -V a secas): deja CMP en
-# mayor|menor|igual entre la terna publicada y la instalada. El sufijo no
-# participa: una prerelease publicada no se ofrece por política, no por
-# orden lexicográfico.
+# mayor|menor|igual entre la terna publicada y la instalada. Una prerelease
+# publicada no se ofrece por política, no por orden lexicográfico. Y la
+# estable reemplaza a su propio rc: la terna iguala con el sufijo ignorado
+# (igual que VersionLogic.parse), pero una instalada X.Y.Z-sufijo con una
+# publicada X.Y.Z estable es una versión nueva, no "al día".
 compare_published_installed() {
     CMP=igual
     for pair in "$P_MAJOR $I_MAJOR" "$P_MINOR $I_MINOR" "$P_PATCH $I_PATCH"; do
@@ -235,19 +288,20 @@ compare_published_installed() {
         if [ "$1" -gt "$2" ]; then CMP=mayor; return 0; fi
         if [ "$1" -lt "$2" ]; then CMP=menor; return 0; fi
     done
+    if [ "$CMP" = igual ] && [ -n "$I_SUFFIX" ] && [ -z "$P_SUFFIX" ]; then
+        CMP=mayor
+    fi
 }
 
-# Arma y verifica la URL del tarball ANTES de descargar y de extraer. Es el
-# criterio de isTrustedReleaseUrl: el prefijo fija esquema, host y repo.
+# Arma la URL del tarball y la verifica ANTES de descargar y de extraer. La
+# expectativa se recomputea desde la URL declarada (esquema + host + repo),
+# no se reusa la URL construida: si el tag o el host terminaran en otro lado,
+# el chequeo falla. Y con --max-redirs 0 no hay redirects, así que el host con
+# el que se conecta curl es el declarado: el chequeo no puede ser tautológico.
 tarball_url() {
     TARBALL_URL="https://$(mirror_host)/$REPO_PATH/archive/refs/tags/$TAG.tar.gz"
-    trusted="https://$(mirror_host)/$REPO_PATH/"
-    case "$TARBALL_URL" in
-        "$trusted"*)
-            [ "${#TARBALL_URL}" -gt "${#trusted}" ] || return 1
-            ;;
-        *) return 1 ;;
-    esac
+    expected="https://$(mirror_host)/$REPO_PATH/archive/refs/tags/$TAG.tar.gz"
+    [ "$TARBALL_URL" = "$expected" ] || return 1
 }
 
 cmd_check() {
@@ -340,33 +394,78 @@ cmd_apply() {
     }
     trap 'rm -rf "$tmp"' EXIT
 
-    if ! curl -fsSL --max-time 60 -o "$tmp/tarball.tar.gz" "$TARBALL_URL" 2>/dev/null; then
+    # Sin -L: con --max-redirs 0 y --proto '=https' un 302 no se sigue, así
+    # que el host con el que se conecta curl es el verificado, y el tope de
+    # tamaño acota el artefacto.
+    if ! curl -fsS --proto '=https' --max-redirs 0 --max-filesize 52428800 --max-time 60 -o "$tmp/tarball.tar.gz" "$TARBALL_URL" 2>/dev/null; then
         printf 'error: no se pudo descargar %s\n' "$TARBALL_URL" >&2
         exit 6
     fi
-    if ! tar -xzf "$tmp/tarball.tar.gz" -C "$tmp"; then
+
+    # Antes de extraer: listar el archivo y abortar si algún miembro es
+    # absoluto o trepa con "..". La lista no muestra el destino de los
+    # symlinks, así que el contenido se vuelve a acotar al detectar el árbol.
+    if ! tar -tzf "$tmp/tarball.tar.gz" > "$tmp/miembros.list" 2>/dev/null; then
+        printf 'error: el tarball de %s no se pudo leer\n' "$TARBALL_URL" >&2
+        exit 6
+    fi
+    while IFS= read -r member; do
+        [ -n "$member" ] || continue
+        case "$member" in
+            /*)
+                printf 'error: el tarball trae una ruta absoluta (%s)\n' "$member" >&2
+                exit 6
+                ;;
+            ..|../*|*/..|*/../*)
+                printf 'error: el tarball trepa con ".." (%s)\n' "$member" >&2
+                exit 6
+                ;;
+        esac
+    done < "$tmp/miembros.list"
+
+    # --no-same-owner --no-same-permissions: el tarball no trae dueños ni
+    # permisos privilegiados a este temporal.
+    if ! tar --no-same-owner --no-same-permissions -xzf "$tmp/tarball.tar.gz" -C "$tmp"; then
         printf 'error: el tarball de %s no se pudo extraer (¿descarga corrupta?)\n' "$TARBALL_URL" >&2
         exit 6
     fi
 
-    # Los archives de GitHub meten todo bajo un directorio raíz. El tarball
-    # bajado vive al lado y no define el árbol: si después de extraer hay un
-    # solo directorio, ese es el árbol; si no hay ninguno (o hay varios), el
-    # árbol es el temporal mismo.
+    # Los archives de GitHub meten todo bajo un directorio raíz. Con
+    # find -type d los symlinks no cuentan como directorios: un symlink
+    # absoluto del tarball no define el árbol. Si hay un solo directorio real,
+    # ese es el árbol; si no hay ninguno (o hay varios), el árbol es el
+    # temporal mismo.
+    find "$tmp" -mindepth 1 -maxdepth 1 -type d > "$tmp/dirs.list"
     tree=""
-    for entry in "$tmp"/* "$tmp"/.??*; do
-        [ -d "$entry" ] || continue
+    while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
         if [ -z "$tree" ]; then
             tree="$entry"
         else
             tree="$tmp"
             break
         fi
-    done
+    done < "$tmp/dirs.list"
     [ -n "$tree" ] || tree="$tmp"
 
-    if [ ! -f "$tree/VERSION" ]; then
-        printf 'error: el tarball de %s no trae VERSION\n' "$TARBALL_URL" >&2
+    # La detección no puede salir del temporal: hoy [ -d ] seguía un symlink
+    # absoluto y se leían y ejecutaban VERSION e install.sh de afuera.
+    if [ -L "$tree" ]; then
+        printf 'error: la raíz del tarball es un symlink (%s)\n' "$tree" >&2
+        exit 6
+    fi
+    tmp_real="$(realpath -m -- "$tmp")"
+    tree_real="$(realpath -m -- "$tree")"
+    case "$tree_real" in
+        "$tmp_real"|"$tmp_real"/*) ;;
+        *)
+            printf 'error: el árbol extraído sale del temporal (%s)\n' "$tree" >&2
+            exit 6
+            ;;
+    esac
+
+    if [ ! -f "$tree/VERSION" ] || [ -L "$tree/VERSION" ]; then
+        printf 'error: el tarball de %s no trae un VERSION propio\n' "$TARBALL_URL" >&2
         exit 7
     fi
     tar_version="$(tr -d ' \t\r\n' < "$tree/VERSION")"
@@ -378,9 +477,22 @@ cmd_apply() {
         printf '  al publicar; sin ella, no se instala nada.\n' >&2
         exit 7
     fi
+    if [ -L "$tree/install.sh" ] || [ ! -f "$tree/install.sh" ]; then
+        printf 'error: el install.sh del tarball no es un archivo propio\n' >&2
+        exit 7
+    fi
 
     printf 'Selene: aplicando %s (instalada: %s) con install.sh del árbol extraído.\n' "$TAG" "$INSTALLED"
     if SELENE_PREFIX="$PREFIX" bash "$tree/install.sh"; then
+        # El éxito se prueba, no se asume: releer el VERSION del prefijo y
+        # exigir el tag aplicado. Un install.sh que sale 0 sin instalar no
+        # puede imprimir "Listo".
+        applied="$(tr -d ' \t\r\n' < "$PREFIX/VERSION" 2>/dev/null)" || applied=""
+        applied="${applied#v}"
+        if [ "$applied" != "$tag_norm" ]; then
+            printf 'error: install.sh salió 0 pero el prefijo quedó en "%s" (se esperaba %s)\n' "${applied:-sin VERSION}" "$tag_norm" >&2
+            exit 8
+        fi
         printf 'Listo: Selene actualizada a %s.\n' "$tag_norm"
         exit 0
     fi
