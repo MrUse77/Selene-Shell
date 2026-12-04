@@ -192,24 +192,27 @@ escribe `owner=self` al instalar, de modo que un árbol instalado por nosotros
 queda actualizable; ante `owner=edition` el instalador se niega igual que
 ante la ausencia del marcador (con `--force` respalda y reemplaza).
 
-**Reescribí la línea, no la agregues.** Si el marcador declara `owner=` más
-de una vez —para cambiar de `self` a `edition`, editá la línea existente; un
-`echo owner=edition >> .selene-install` deja dos claves y gana la primera, o
-sea que el árbol seguiría siendo tuyo para las dos puertas. Una declaración
-corrupta no autoriza a nadie: `update.sh` termina con
+**Un marcador corrupto es un error de configuración, no una declaración de
+dueño — y las dos puertas se niegan igual: `update.sh` con exit `2` y sin
+red; `install.sh` aun con `--force`.** Es corrupto un marcador que exista y
+no sea un archivo regular (directorio, FIFO, symlink a `/dev/null`); que no
+declare `name=selene` (falta, o CRLF/BOM que rompen la línea); que declare
+`owner=` más de una vez; o que tenga una línea de dueño que no parsea como
+`owner=<valor no vacío>` (`owner=` vacía, `owner =` con espacio, `OWNER=` en
+mayúsculas, `xowner=` disfrazada, tab, CR, `=` en el valor, bytes no-ASCII).
+`update.sh` termina con:
 
 ```text
 error: el marcador … declara owner más de una vez: reescribí la línea, no la agregues
 ```
 
-y `install.sh` se niega con ese mismo diagnóstico **incluso con `--force`**
-(una declaración rota no se puede interpretar; si el árbol es tuyo, arreglá
-el marcador o reemplazalo a mano). Lo mismo vale para un marcador que exista
-pero no sea un archivo regular (un directorio, un FIFO, un symlink a
-`/dev/null`): no es «sin dueño», es un marcador roto, y las dos puertas lo
-rechazan; y para una línea que contenga `owner` y un `=` sin parsear como
-`owner=<valor>` (`owner=` vacía, `owner =edition` con espacio, `OWNER=` en
-mayúsculas, `xowner=` disfrazada): error, no silencio.
+y `install.sh` se niega con el mismo diagnóstico. Para cambiar de dueño,
+**reescribí la línea, no la agregues**: un
+`echo owner=edition >> .selene-install` deja dos claves y produce ese error.
+La recuperación es explícita: **editá el marcador** —dejá una línea
+`name=selene` y una `owner=self` o `owner=edition`— **o borralo**;
+`uninstall.sh` también funciona sobre un árbol con marcador duplicado (su
+guarda sólo exige la presencia del marcador).
 
 Un valor presente que no sea exactamente `self` o `edition` —venga del
 entorno o del marcador— es un error de configuración (exit `2`, sin red y sin

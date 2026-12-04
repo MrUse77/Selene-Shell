@@ -53,22 +53,40 @@ marker_value() {
     done < "$2"
 }
 
-# Dueño declarado en el marcador: deja OWNER (vacío si la clave no está).
-# Falla cerrado (F1/F3): clave duplicada, o una línea que contenga "owner" y
-# un "=" sin parsear como owner=<valor> (vacía, con espacios, con otra caja o
-# con la clave disfrazada). Una declaración corrupta no autoriza a nadie.
-marker_owner() {
-    [ -r "$1" ] || die "no se pudo leer el marcador $1; sin declaración de dueño confiable no se consulta"
-    hits=0; owner=""
+# Valida el marcador y deja OWNER (vacío si la clave owner no está). Un
+# marcador corrupto es un error de configuración, no una declaración de dueño:
+# falta la línea name=selene; una línea de dueño que no parsea como
+# owner=<valor no vacío> —vacía, con espacios, tab, CR, "=", en mayúsculas o
+# con la clave disfrazada—; o la clave owner duplicada. El diagnóstico es el
+# mismo en install.sh y update.sh: la recuperación es editar el marcador (una
+# línea name=selene y una owner=self|edition) o borrarlo.
+marker_validate() {
+    [ -r "$1" ] || die "el marcador $1 existe pero no se puede leer: sin declaración de dueño legible no se actúa; dejá una línea name=selene y una owner=self|edition, o borralo"
+    name_ok=0
+    hits=0
+    owner=""
+    owner_line=""
     while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            name=selene) name_ok=1 ;;
+        esac
         lower="$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')"
         case "$lower" in *"owner"*=*) ;; *) continue ;; esac
         case "$line" in
-            owner=?*) hits=$((hits + 1)); owner="${line#*=}" ;;
-            *) die "el marcador $1 tiene una línea de dueño mal formada: $line" ;;
+            owner=?*) hits=$((hits + 1)); owner="${line#*=}"; owner_line="$line" ;;
+            *) die "el marcador $1 tiene una línea de dueño mal formada ($line): dejá una línea owner=self|edition o borralo" ;;
         esac
     done < "$1"
+    [ "$name_ok" -eq 1 ] || die "el marcador $1 no declara name=selene (¿CRLF o BOM?): dejá esa línea y una owner=self|edition, o borralo"
     [ "$hits" -le 1 ] || die "el marcador $1 declara owner más de una vez: reescribí la línea, no la agregues"
+    if [ "$hits" -eq 1 ]; then
+        if printf '%s' "$owner" | LC_ALL=C grep -q '[^!-~=]'; then
+            die "el marcador $1 tiene una línea de dueño mal formada ($owner_line): el valor no puede tener espacios, tab, CR ni bytes no-ASCII; dejá una línea owner=self|edition o borralo"
+        fi
+        case "$owner" in
+            *=*) die "el marcador $1 tiene una línea de dueño mal formada ($owner_line): el valor no puede contener =; dejá una línea owner=self|edition o borralo" ;;
+        esac
+    fi
     OWNER="$owner"
 }
 
@@ -84,10 +102,10 @@ check_owner() {
         exit 3
     elif ! [ -f "$PREFIX/$MARKER" ]; then
         # F2: un marcador que existe y no es archivo regular (directorio, FIFO,
-        # symlink a /dev/null) no es "sin dueño": es un marcador roto.
-        die "el marcador $PREFIX/$MARKER existe pero no es un archivo regular legible"
+        # symlink a /dev/null) no es "sin dueño": es un marcador corrupto.
+        die "el marcador $PREFIX/$MARKER existe pero no es un archivo regular legible: dejá una línea name=selene y una owner=self|edition, o borralo"
     else
-        marker_owner "$PREFIX/$MARKER"
+        marker_validate "$PREFIX/$MARKER"
         owner="$OWNER"
     fi
     [ -n "$owner" ] || owner="self"   # marcador sin owner: marcador viejo, es self

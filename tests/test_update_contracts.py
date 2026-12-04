@@ -45,12 +45,19 @@ def read(rel: str) -> str:
 
 
 def read_marker_owner(path: Path) -> str | None:
-    """Parseo real del marcador: valor de la línea `owner=` o None. Rechaza
-    duplicados y no acepta llaves disfrazadas (`xowner=self`)."""
-    hits = [ln.split("=", 1)[1] for ln in path.read_text(encoding="utf-8").splitlines()
-            if ln.lower().startswith("owner=")]
+    """Parseo real del marcador, alineado con los parsers de los scripts:
+    parte sólo por \\n (un \\r final queda en el valor y hace la línea
+    inválida, igual que en los scripts), exige la línea exactamente
+    `owner=<valor>` y rechaza duplicados y llaves disfrazadas (`xowner=self`).
+    Devuelve el valor de `owner=` o None."""
+    lines = path.read_text(encoding="utf-8").split("\n")
+    hits = [ln.split("=", 1)[1] for ln in lines if ln.lower().startswith("owner=")]
     assert len(hits) <= 1, f"marcador con owner duplicado: {hits}"
-    return hits[0] if hits else None
+    if not hits:
+        return None
+    value = hits[0]
+    assert value in ("self", "edition"), f"valor de owner no declarable: {value!r}"
+    return value
 
 
 class TheArtifact(unittest.TestCase):
@@ -346,7 +353,8 @@ class ReleaseHarness(unittest.TestCase):
             capture_output=True, text=True, env=self.env, timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(read_marker_owner(self.prefix / ".selene-install"), "self",
+        marker = self.prefix / ".selene-install"
+        self.assertEqual(read_marker_owner(marker), "self",
                          "nuestro instalador declara quién manda en el árbol que instala")
 
         self.start_server()
@@ -606,39 +614,83 @@ class ReleaseHarness(unittest.TestCase):
                 self.assertEqual(self.snapshot(self.prefix), before,
                                  "el portón no toca el prefijo")
 
-    def test_f2_a_marker_that_is_not_a_regular_file_fails_closed(self) -> None:
-        """Marcador que existe pero no es archivo regular (directorio, FIFO,
-        symlink a /dev/null): no es "sin dueño", es un marcador roto. Y las
-        dos puertas coinciden en el veredicto sobre el mismo árbol."""
+    def test_fase2_corrupt_markers_are_refused_by_both_doors(self) -> None:
+        """Para cada forma corrupta, las dos puertas se niegan sobre el MISMO
+        prefijo — update con exit 2 y sin red, install con y sin --force — y
+        el prefijo queda intacto. Un marcador corrupto es un error de
+        configuración, no una declaración de dueño."""
         self.start_server()
         self.set_release_tag("v0.2.0")
-        self.seed_prefix("0.1.0")
-        marker = self.prefix / ".selene-install"
 
-        for kind in ("directorio", "fifo", "devnull"):
-            with self.subTest(kind=kind):
-                if marker.is_dir():
-                    marker.rmdir()
-                else:
-                    marker.unlink(missing_ok=True)
-                if kind == "directorio":
-                    marker.mkdir()
-                elif kind == "fifo":
-                    os.mkfifo(marker)
-                else:
-                    marker.symlink_to("/dev/null")
+        def dir_marker(p: Path) -> None:
+            p.mkdir()
+
+        def fifo_marker(p: Path) -> None:
+            os.mkfifo(p)
+
+        def devnull_marker(p: Path) -> None:
+            p.symlink_to("/dev/null")
+
+        def dup(p: Path) -> None:
+            p.write_text("name=selene\nversion=0.1.0\nowner=self\nowner=edition\n",
+                         encoding="utf-8")
+
+        def dup_reversed(p: Path) -> None:
+            p.write_text("name=selene\nversion=0.1.0\nowner=edition\nowner=self\n",
+                         encoding="utf-8")
+
+        def crlf(p: Path) -> None:
+            p.write_bytes(b"name=selene\r\nversion=0.1.0\r\nowner=self\r\n")
+
+        def trailing_space(p: Path) -> None:
+            p.write_text("name=selene\nversion=0.1.0\nowner=self \n", encoding="utf-8")
+
+        def xowner(p: Path) -> None:
+            p.write_text("name=selene\nversion=0.1.0\nxowner=self\n", encoding="utf-8")
+
+        def no_name(p: Path) -> None:
+            p.write_text("version=0.1.0\nowner=self\n", encoding="utf-8")
+
+        forms = [
+            ("directorio", dir_marker, "archivo regular"),
+            ("fifo", fifo_marker, "archivo regular"),
+            ("devnull", devnull_marker, "archivo regular"),
+            ("duplicada (self, edition)", dup, "más de una vez"),
+            ("duplicada (edition, self)", dup_reversed, "más de una vez"),
+            ("crlf", crlf, "name=selene"),
+            ("owner=self con espacio final", trailing_space, "mal formada"),
+            ("xowner=", xowner, "mal formada"),
+            ("sin name=selene", no_name, "name=selene"),
+        ]
+        for form, build, phrase in forms:
+            with self.subTest(form=form):
+                prefix = self.sandbox / f"prefijo-{form.replace(' ', '-')}"
+                prefix.mkdir()
+                (prefix / "VERSION").write_text("0.1.0\n", encoding="utf-8")
+                sentinel = prefix / "centinela.txt"
+                sentinel.write_text("no tocar\n", encoding="utf-8")
+                build(prefix / ".selene-install")
                 _ReleaseHandler.hits.clear()
-                result = self.run_update(SHELL_UPDATE_URL=self.api_url)
-                self.assertEqual(result.returncode, EXIT_BAD_CONFIG, result.stderr)
-                self.assertIn("archivo regular", result.stderr)
-                self.assertHits([], "un marcador que no es archivo regular no habilita la consulta")
+                env = {**self.env, "SELENE_PREFIX": str(prefix)}
 
-        result = subprocess.run(["bash", str(INSTALL)], capture_output=True, text=True,
-                                env=self.env, timeout=60)
-        self.assertNotEqual(result.returncode, 0,
-                            "install.sh tampoco adopta ese prefijo: mismo veredicto")
-        self.assertIn("--force", result.stderr)
-        self.assertTrue(marker.is_symlink(), "nada reemplazó el marcador")
+                result = self.run_update(SHELL_UPDATE_URL=self.api_url, SELENE_PREFIX=str(prefix))
+                self.assertEqual(result.returncode, EXIT_BAD_CONFIG, result.stderr)
+                self.assertIn(phrase, result.stderr)
+                self.assertHits([], f"{form}: un marcador corrupto no sale a la red")
+
+                plain = subprocess.run(["bash", str(INSTALL)], capture_output=True,
+                                       text=True, env=env, timeout=60)
+                self.assertNotEqual(plain.returncode, 0, f"{form}: install no adopta")
+                self.assertIn(phrase, plain.stderr)
+
+                forced = subprocess.run(["bash", str(INSTALL), "--force"], capture_output=True,
+                                        text=True, env=env, timeout=60)
+                self.assertNotEqual(forced.returncode, 0,
+                                    f"{form}: corrupto no se adopta ni forzado")
+                self.assertIn(phrase, forced.stderr)
+                self.assertTrue(sentinel.exists(), f"{form}: el prefijo queda intacto")
+                self.assertEqual(list(prefix.parent.glob("prefijo-*.bak.*")), [],
+                                 f"{form}: sin respaldo: nada se reemplazó")
 
     def test_f3_an_owner_line_that_does_not_parse_fails_closed(self) -> None:
         """Una línea que contenga owner y un "=" pero no parsee como

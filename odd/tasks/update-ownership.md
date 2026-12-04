@@ -194,6 +194,14 @@ S15. **Los tests no pueden ser garantías falsas.** El caso «edition no sale a 
   marcador que no sea archivo regular son error de configuración (exit 2 en
   update, negativa incluso con `--force` en install), y el README dice
   explícitamente «reescribí la línea, no la agregues».
+- L10: ronda de alineación: las dos puertas no coincidían y el README mentía.
+  La regla definitiva: un marcador corrupto —no regular, sin `name=selene`,
+  con `owner` duplicada o con una línea de dueño que no parsea como
+  `owner=<valor no vacío>`— es un error de configuración, no una declaración
+  de dueño: `update.sh` exit 2 sin red y `install.sh` se niega aun con
+  `--force`, con el mismo diagnóstico (la guarda va antes de la rama de
+  prefijo ajeno). Recuperación en el README: editar el marcador o borrarlo;
+  `uninstall.sh` también funciona con marcador duplicado.
 
 ## Fase 1: el artefacto se achica (supersede S4 y S10-S15)
 

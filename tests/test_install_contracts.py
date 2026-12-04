@@ -18,12 +18,19 @@ import unittest
 
 
 def read_marker_owner(path: Path) -> str | None:
-    """Parseo real del marcador: valor de la línea `owner=` o None. Rechaza
-    duplicados y no acepta llaves disfrazadas (`xowner=self`)."""
-    hits = [ln.split("=", 1)[1] for ln in path.read_text(encoding="utf-8").splitlines()
-            if ln.lower().startswith("owner=")]
+    """Parseo real del marcador, alineado con los parsers de los scripts:
+    parte sólo por \\n (un \\r final queda en el valor y hace la línea
+    inválida, igual que en los scripts), exige la línea exactamente
+    `owner=<valor>` y rechaza duplicados y llaves disfrazadas (`xowner=self`).
+    Devuelve el valor de `owner=` o None."""
+    lines = path.read_text(encoding="utf-8").split("\n")
+    hits = [ln.split("=", 1)[1] for ln in lines if ln.lower().startswith("owner=")]
     assert len(hits) <= 1, f"marcador con owner duplicado: {hits}"
-    return hits[0] if hits else None
+    if not hits:
+        return None
+    value = hits[0]
+    assert value in ("self", "edition"), f"valor de owner no declarable: {value!r}"
+    return value
 
 ROOT = Path(__file__).resolve().parent.parent
 INSTALL = ROOT / "install.sh"
