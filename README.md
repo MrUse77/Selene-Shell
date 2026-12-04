@@ -159,6 +159,79 @@ clave, el default es `true`. Un tag con sufijo (`v0.2.0-rc1`) se publica como
 prerelease y nunca se ofrece como actualización, y el link de descarga sólo se
 abre si es una URL de este repositorio.
 
+### Dueño del árbol y `update.sh`
+
+`update.sh` es el único punto de entrada de una actualización de la shell:
+decide si el árbol se puede actualizar según quién es su dueño y, en el modo
+explícito, deja la escritura del prefijo en `install.sh`. Dos modos:
+
+```bash
+./update.sh                     # --check: reporta, no toca nada
+./update.sh --apply             # trae el tarball del release e instala con install.sh
+./update.sh --apply --dry-run   # informa lo que haría, sin descargar ni extraer
+```
+
+**`--check`** (también sin argumentos) averigua el último release publicado, lo
+compara contra la versión instalada en el prefijo y reporta: no descarga el
+árbol, no ejecuta nada, no escribe nada. **`--apply`** compara contra la
+versión instalada con la misma comparación y **nunca degrada el árbol**: si lo
+instalado ya es el último release sale sin descargar nada, y si está adelante
+del release (edición o build local) tampoco toca nada. Sólo con un release
+posterior descarga el tarball a un directorio temporal, verifica la URL y el
+`VERSION` de adentro, e invoca el `install.sh` de ese árbol, que preserva tu
+`shell.json` como siempre. El temporal se borra al terminar: `update.sh` nunca
+escribe el prefijo, el único escritor sigue siendo `install.sh`.
+
+El dueño y la URL se declaran con la cadena de siempre:
+**entorno → `shell.json` → default**.
+
+| Qué | Entorno | `shell.json` | Default |
+| --- | --- | --- | --- |
+| Dueño del árbol | `SHELL_UPDATE_OWNER` | `updateOwner` | `self` |
+| URL de releases | `SHELL_UPDATE_URL` | `updateUrl` | `releases/latest` de este repo |
+
+- `self` (el default de siempre): la actualización procede.
+- `edition`: el árbol pertenece a la edición de MoonArch y no se actualiza por
+  su cuenta; se actualiza instalando una edición nueva. `update.sh` lo informa
+  y termina con exit `3`, sin siquiera salir a la red. Un valor desconocido se
+  trata como `self`, avisando por stderr.
+
+La URL sólo acepta `https://` y el path tiene que ser el de este repo
+(`repos/MrUse77/Selene-Shell/releases/latest`): un espejo puede cambiar el
+host, no el repo — el mismo criterio de prefijo confiable que el aviso de
+versión. El tag sale del campo `tag_name` (parseo acotado, sin `jq`) y tiene
+que tener forma `v<n>.<n>.<n>` con sufijo opcional; una prerelease nunca se
+ofrece ni se aplica, igual que en el aviso de versión. La versión instalada
+sale del `VERSION` del árbol y, si falta, del `version=` del marcador
+`.selene-install`; sin ninguna de las dos, el prefijo no es una instalación de
+Selene y se dice.
+
+Exit codes:
+
+| Código | Significado |
+| --- | --- |
+| `0` | al día (también: instalada adelante del último release —divergencia declarada—, prerelease no ofrecida, o `--apply` con lo instalado ya en el último release, sin descargar nada) |
+| `2` | uso o prefijo inválido |
+| `3` | dueño `edition`: actualización denegada |
+| `4` | no se pudo determinar (red, timeout, respuesta inválida, URL inválida, prefijo sin versión) |
+| `5` | hay versión nueva disponible (`--check`) |
+| `6` | `--apply`: descarga o verificación de URL falló |
+| `7` | `--apply`: el `VERSION` del tarball no coincide con el tag |
+| `8` | `--apply`: falló `install.sh` |
+| `9` | `--apply`: la versión instalada ya es posterior al último release; el árbol no se degrada nunca |
+
+El contrato entre repos: la edición declara su dueñez en `shell.json`
+(`updateOwner: "edition"`), el instalador deja `.selene-install` como
+declaración de que el árbol es de Selene (y anota su versión), y `VERSION` es
+la fuente de verdad del release: `release.yml` garantiza que el tarball de un
+tag trae ese `VERSION` adentro, y `update.sh --apply` lo verifica antes de
+instalar. Selene nunca lee la configuración de otro producto para decidir. No
+confundir con `updatesCommand` (el comando del sistema que corre la consola de
+actualizaciones de la barra) ni con `updateCheck` (el aviso de versión).
+
+> Estado: esta política vive en la rama `feat/update-ownership`, que
+> **no se integra** en `main` hasta que el acuerdo de dueñez con MoonArch se decida.
+
 ## Identidad
 
 El nombre que muestra el dashboard, el locale del calendario y las tipografías

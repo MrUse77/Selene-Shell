@@ -1,8 +1,9 @@
 # update.sh: la política de dueñez, en un script
 
 `update.sh` junto a `install.sh` y `uninstall.sh`. Decide **si** Selene puede
-actualizarse según quién es dueño del árbol, y cuando puede, delega en un comando
-declarable. No implementa la descarga: no inventa un segundo camino de escritura.
+actualizarse según quién es dueño del árbol; averigua la última versión
+publicada por URL y, con `--apply`, deja la escritura del prefijo en el
+`install.sh` del árbol descargado. No inventa un segundo camino de escritura.
 
 ## Specs
 
@@ -19,16 +20,63 @@ S2. **La clave.** `shell.json` admite `updateOwner` con valores `self` y
 S3. **Dueño `edition`: se niega.** `update.sh` sale sin tocar nada, imprime que
     el árbol pertenece a la edición, y dice cómo se actualiza (una edición
     nueva). No ofrece alternativas que no existen ni sugiere `--force`. Exit
-    code propio y estable: `3`.
+    code propio y estable: `3`. La negativa es previa y barata: con dueño
+    `edition` no hay red ni consulta de URL, en ninguno de los dos modos.
 
-S4. **Dueño `self`: delega.** Ejecuta el comando declarado `updateCommand`
-    (`SHELL_UPDATE_COMMAND` → `shell.json.updateCommand`). Si no hay comando
-    declarado, lo dice y sale con exit `4`: no finge éxito ni corre algo por
-    defecto.
+S4. **Consulta por URL y compara contra lo instalado.** `update.sh` tiene dos
+    modos, y el default es el seguro.
 
-S5. **Un solo escritor.** `update.sh` no escribe el árbol ni descarga nada por su
-    cuenta. El que escribe sigue siendo `install.sh` (o el comando declarado, que
-    puede invocarlo).
+    **`--check` (también sin argumentos):** obtiene el último tag publicado
+    desde una URL declarable y lo compara con la versión instalada:
+    - URL: `SHELL_UPDATE_URL` → `shell.json.updateUrl` → default
+      `https://api.github.com/repos/MrUse77/Selene-Shell/releases/latest`.
+      Sólo se acepta `https://`; cualquier otro esquema es un error de
+      configuración, no una descarga.
+    - Se consulta con `curl -fsSL --max-time 8` (mismo patrón que
+      `Services/UpdateCheck.qml:58`).
+    - El tag se extrae del campo `tag_name` sin `jq`: parseo acotado y
+      estricto, y si el valor no tiene forma `v?<n>.<n>.<n>[-sufijo]` se trata
+      como respuesta inválida.
+    - Versión instalada: `$PREFIX/VERSION`; si falta, el `version=` del
+      marcador `.selene-install`; si tampoco hay, es un prefijo no-Selene y se
+      dice.
+    - Comparación por componentes numéricos, no `sort -V` a secas, para que un
+      sufijo de prerelease no se confunda con una estable.
+    - `update.sh` **no** aplica nada: informa. Instalar sigue siendo trabajo
+      de `install.sh`.
+
+    **`--apply`:** mismo portón de política primero (con dueño `edition` sigue
+    negándose con exit `3`, sin red). Después:
+    1. Averigua el tag objetivo por la misma URL declarable.
+    2. Descarga el tarball del release a un directorio temporal
+       (`mktemp -d`): `https://github.com/MrUse77/Selene-Shell/archive/refs/tags/<tag>.tar.gz`.
+    3. **Verifica antes de extraer**: sólo `https://`, y el prefijo del
+       host+ruta tiene que ser el esperado (mismo criterio que
+       `isTrustedReleaseUrl` del lado QML: prefijo de URL confiable, no un
+       chequeo de "contiene").
+    4. Extrae en el temporal y comprueba que el `VERSION` de adentro coincida
+       con el tag. Si no coincide, aborta: es exactamente lo que
+       `release.yml` garantiza al publicar, así que un desacuerdo significa
+       que el artefacto no es el que dice ser.
+    5. Compara contra la versión instalada con la misma comparación por
+       componentes de `--check` y **nunca se reemplaza hacia atrás**: si la
+       instalada ya es el último release, sale `0` sin descargar nada; si la
+       instalada está adelante del último release, no se degrada el árbol y
+       sale `9`; sólo si el release es posterior sigue el flujo.
+    6. Invoca `install.sh` del árbol extraído pasándole `SELENE_PREFIX`, y
+       **borra el temporal**. `update.sh` nunca escribe el prefijo: el único
+       escritor sigue siendo `install.sh`.
+    7. Exit codes nuevos para `--apply`: `6` = descarga o verificación de URL
+       falló; `7` = el `VERSION` del tarball no coincide con el tag; `8` =
+       falló `install.sh`; `9` = la versión instalada ya es posterior al
+       último release (no se degrada nunca). Sin dependencias nuevas: `curl`
+       y `tar` ya se usan en el ecosistema del repo.
+    8. `--apply --dry-run` informa lo que haría, sin descargar ni extraer.
+
+S5. **Un solo escritor.** En `--check`, `update.sh` no escribe el árbol ni
+    descarga nada: reporta. En `--apply` tampoco es la excepción: el tarball
+    va a un temporal, se verifica y la escritura del prefijo la hace el
+    `install.sh` de ese árbol, que preserva `shell.json` como siempre.
 
 S6. **No lee config ajena.** Nada de `~/.config/moonarch/*`. Un producto leyendo
     la config de otro es el acoplamiento que este contrato evita; el dueño se
@@ -36,21 +84,29 @@ S6. **No lee config ajena.** Nada de `~/.config/moonarch/*`. Un producto leyendo
 
 S7. **Verificable sin la máquina objetivo.** Contratos Python que afirman la
     política, los exit codes y los mensajes, más un harness que **ejecuta** el
-    script en un `mktemp -d` con un `shell.json` falso: cubre `self` con y sin
-    comando, `edition`, clave ausente, valor inválido y `shell.json` inexistente.
+    script en un `mktemp -d` contra un servidor falso local (TLS con
+    certificado propio y `python3 -m http.server` en un puerto efímero,
+    sirviendo el JSON del release y un tarball preparado): cubre los exit
+    codes de los dos modos sin red real — al día, versión nueva, divergencia,
+    prerelease, `edition` sin red, URL no confiable rechazada, respuesta
+    inválida, prefijo sin versión, descarga fallida y `VERSION` del tarball
+    que no coincide.
 
 S8. **Documentado.** README con el contrato entre repos: `updateOwner`,
-    `.selene-install` como declaración de dueñez, `VERSION` como fuente de verdad
-    por release, y que esta rama **no se integra** hasta que se decida.
+    `updateUrl`, `.selene-install` como declaración de dueñez, `VERSION` como
+    fuente de verdad por release, y que esta rama **no se integra** hasta que
+    se decida.
 
 S9. **Sin cambio para nadie.** El default `self` es el comportamiento actual:
     nadie que no configure nada ve una diferencia.
 
 ## Tasks
 
-- T1 — `update.sh` con la cadena de política, los dos dueños y los exit codes 3/4.
-- T2 — `tests/test_update_contracts.py`: contratos + harness de ejecución en sandbox.
-- T3 — `shell.json` con `updateOwner` y `updateCommand` en `null`.
+- T1 — `update.sh` con la cadena de política, los dos dueños, los dos modos y
+  los exit codes 0/2/3/4/5 (y 6/7/8 en `--apply`).
+- T2 — `tests/test_update_contracts.py`: contratos + harness de ejecución en
+  sandbox con servidor falso.
+- T3 — `shell.json` con `updateOwner` y `updateUrl` en `null`.
 - T4 — README: la sección del contrato entre repos.
 
 ## Log
@@ -66,3 +122,14 @@ S9. **Sin cambio para nadie.** El default `self` es el comportamiento actual:
   acepta la política; el detonante sigue viviendo en el archivo de la edición y
   se materializa en `shell.json`, que es el nuestro.
 - L4: el mantenedor pidió construir esto **en una rama aparte, sin integrar**.
+- L5: corrección del mantenedor — el origen del dato es una URL consultada con
+  `curl -fsSL --max-time 8` y comparada contra la versión instalada en el
+  prefijo, en lugar del comando declarable: `update.sh` reporta y no ejecuta
+  nada.
+- L6: el mantenedor pidió el tarball como modo explícito (`--apply`), con
+  verificación de URL y de `VERSION` antes de extraer; el default (`--check`)
+  sólo averigua.
+- L7: el mantenedor corrigió el atajo "--apply no compara contra la instalada":
+  `--apply` compara contra la instalada con la misma comparación de `--check` y
+  **no degrada nunca** — instalada igual al último release, exit `0` sin
+  descargar; instalada adelante, exit `9` con el prefijo intacto.
