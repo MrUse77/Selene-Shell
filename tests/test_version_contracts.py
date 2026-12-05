@@ -21,7 +21,10 @@ class VersionContracts(unittest.TestCase):
 
     def test_version_file_is_semver(self) -> None:
         version = read("VERSION").strip()
-        self.assertRegex(version, r"^\d+\.\d+\.\d+$",
+        # release.yml exige que el tag coincida con VERSION y publica los tags
+        # con sufijo como prerelease: si VERSION no admitiera sufijo, nunca se
+        # podría cortar un release candidate.
+        self.assertRegex(version, r"^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$",
                          "VERSION debe ser una terna semver, sin prefijo v")
 
     def test_installer_ships_the_version_file(self) -> None:

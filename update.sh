@@ -167,6 +167,14 @@ releases_path_ok() {
     return 1
 }
 
+# ¿La URL declarada nombra un tag concreto en vez de la última release?
+explicit_tag_url() {
+    case "${URL:-}" in
+        */releases/tags/*) return 0 ;;
+    esac
+    return 1
+}
+
 # URL de releases: entorno → default; https, sin userinfo y path del repo.
 resolve_url() {
     url="${SHELL_UPDATE_URL:-}"
@@ -419,9 +427,13 @@ cmd_apply() {
     installed_version
     fetch_tag "$URL"
 
-    if [ -n "$P_SUFFIX" ]; then
+    # Un prerelease no se ofrece solo (cuando la URL es /releases/latest), pero
+    # si el que llama nombró ese tag explícitamente, lo está pidiendo: aplicarlo
+    # es la forma de probar un release candidate antes de promover a estable.
+    if [ -n "$P_SUFFIX" ] && ! explicit_tag_url; then
         printf 'El último release (%s) es una prerelease: no se aplica (misma política\n' "$TAG"
-        printf 'que el aviso de versión).\n'
+        printf 'que el aviso de versión). Para aplicarlo, apuntá SHELL_UPDATE_URL al\n'
+        printf 'tag concreto: .../releases/tags/%s\n' "$TAG"
         exit 0
     fi
 

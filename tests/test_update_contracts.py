@@ -108,7 +108,7 @@ class TheArtifact(unittest.TestCase):
         # vuelva a crecer sin querer. Fase 3 (S25-S33) la subió de 260 a 460 y
         # la Fase 3.1 (asset con digest, allowlist de hosts, S38-S40), a este
         # tope: --apply ahora verifica el digest y el host del redirect.
-        self.assertLessEqual(len(source.splitlines()), 620,
+        self.assertLessEqual(len(source.splitlines()), 660,
                              "update.sh no tiene que volver a engordar")
 
     def test_s17_the_policy_does_not_live_in_shell_json(self) -> None:
