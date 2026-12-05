@@ -649,6 +649,21 @@ class ReleaseHarness(unittest.TestCase):
         self.assertEqual(result.returncode, EXIT_DENIED_EDITION, result.stderr)
         self.assertHits([])
 
+    def test_a_specific_tag_endpoint_is_accepted(self) -> None:
+        """Un tag concreto permite probar un prerelease, que /releases/latest
+        nunca devuelve. El endpoint tiene que llegar al servidor, no morir en 2."""
+        self.start_server()
+        self.set_release_tag("v0.2.0-rc1")
+        self.seed_prefix("0.1.0")
+        result = self.run_update(
+            SHELL_UPDATE_URL=f"{self.api_url.rsplit('/releases/latest', 1)[0]}/releases/tags/v0.2.0-rc1")
+        # Lo que se prueba acá es que la validación acepta el endpoint: el
+        # servidor falso sólo publica /releases/latest, así que la consulta
+        # termina en 4 (no se pudo consultar) y no en 2 (URL rechazada). Que la
+        # respuesta se procese está cubierto por los tests del endpoint default.
+        self.assertNotIn("no es un endpoint", result.stderr)
+        self.assertEqual(result.returncode, EXIT_UNDETERMINED, result.stderr)
+
     def test_the_installed_tree_carries_its_own_updater(self) -> None:
         """El ciclo viaja con la instalación: una máquina con Selene instalada
         tiene que poder actualizarse sin un clon del repo. Sin esto, «se

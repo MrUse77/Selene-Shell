@@ -151,6 +151,22 @@ check_owner() {
         *) die "el dueño declarado (\"$owner\") no es \"self\" ni \"edition\"" ;;
     esac
 }
+# Endpoints aceptados: la última release estable y un tag concreto. El segundo
+# existe para poder probar un prerelease, que /releases/latest nunca devuelve;
+# el tag pasa por la misma forma estricta que se exige en la respuesta.
+releases_path_ok() {
+    case "$1" in
+        "/repos/$REPO_PATH/releases/latest") return 0 ;;
+        "/repos/$REPO_PATH/releases/tags/"*)
+            tag="${1#/repos/$REPO_PATH/releases/tags/}"
+            [ -n "$tag" ] || return 1
+            case "$tag" in *[!A-Za-z0-9._+~-]*) return 1 ;; esac
+            return 0
+            ;;
+    esac
+    return 1
+}
+
 # URL de releases: entorno → default; https, sin userinfo y path del repo.
 resolve_url() {
     url="${SHELL_UPDATE_URL:-}"
@@ -160,8 +176,9 @@ resolve_url() {
     host="${rest%%/*}"
     case "$host" in *@*) die "la URL declarada trae userinfo (\"$host\"): se rechaza antes de cualquier conexión" ;; esac
     path="${rest#"$host"}"
-    if [ -z "$host" ] || [ "$path" != "/repos/$REPO_PATH/releases/latest" ]; then
-        die "la URL declarada no es el endpoint de releases de este repo: \"$url\""
+    if [ -z "$host" ] || ! releases_path_ok "$path"; then
+        die "la URL declarada no es un endpoint de releases de este repo: \"$url\";
+  tiene que ser .../repos/$REPO_PATH/releases/latest o .../releases/tags/<tag>"
     fi
     URL="$url"
 }
@@ -201,7 +218,7 @@ api_redirect_allowed() {
     case "$authority" in */*) effective_path="/${authority#*/}" ;; *) return 1 ;; esac
     effective_host="${authority%%/*}"
     [ "$effective_host" = "$(declared_host)" ] || return 1
-    [ "$effective_path" = "/repos/$REPO_PATH/releases/latest" ] || return 1
+    releases_path_ok "$effective_path" || return 1
     return 0
 }
 
