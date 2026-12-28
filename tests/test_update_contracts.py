@@ -1617,17 +1617,31 @@ class ReleaseHarness(unittest.TestCase):
         que el release produce, no uno mejor. Ejecuta los pasos literales del
         workflow (con gh reemplazado por una copia local) y corre un --apply
         completo desde ESE asset."""
+        # El workflow construye el asset desde ESTE árbol, así que su tag es el
+        # que el árbol declara: con el v0.1.0 fijo, un bump de VERSION rompía el
+        # fixture por una razón que el workflow real nunca produce.
+        tag = f"v{read('VERSION').strip()}"
         self.start_server(redirect="asset-cdn")
         self.point_curl_at(self.port)
-        self.set_release_tag("v0.1.0")
-        self.build_asset_like_the_release("v0.1.0")
+        self.set_release_tag(tag)
+        self.build_asset_like_the_release(tag)
         self.seed_prefix("0.0.1", owner="self")
 
-        result = self.run_update("--apply", SHELL_UPDATE_URL=self.api_url)
+        # Un estable se aplica desde /releases/latest; un prerelease sólo si la
+        # URL nombra su tag, que es la forma documentada de probar un RC.
+        url = self.api_url
+        if "-" in tag:
+            base = self.api_url.rsplit("/releases/latest", 1)[0]
+            url = f"{base}/releases/tags/{tag}"
+            endpoint = self.docroot / f"repos/{REPO_PATH}/releases/tags/{tag}"
+            endpoint.parent.mkdir(parents=True, exist_ok=True)
+            endpoint.write_text(json.dumps({"tag_name": tag}) + "\n", encoding="utf-8")
+
+        result = self.run_update("--apply", SHELL_UPDATE_URL=url)
 
         self.assertEqual(result.returncode, EXIT_OK, result.stderr)
         self.assertEqual((self.prefix / "VERSION").read_text(encoding="utf-8").strip(),
-                         "0.1.0")
+                         tag[1:])
         self.assertTrue((self.prefix / "shell.qml").exists(),
                         "el install.sh del asset corrió de verdad y dejó el árbol")
 
