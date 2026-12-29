@@ -8,8 +8,16 @@ permissions:
   contents: write
 
 jobs:
+  # #64: antes de publicar, el árbol del tag tiene que pasar el mismo CI que
+  # corre en main y en los PR. Los tests corren sobre el commit del tag, no
+  # sobre main, y si alguno falla el job de publicación no arranca.
+  verificar:
+    name: Verificar la suite del tag
+    uses: ./.github/workflows/ci.yml
+
   release:
     name: Publicar release
+    needs: verificar
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

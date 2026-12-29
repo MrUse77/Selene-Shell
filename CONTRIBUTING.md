@@ -128,6 +128,8 @@ Cosas que no son preferencia sino contrato, y que un PR puede romper en silencio
   casing de los paths importa. Un cambio ahí necesita test, no sólo revisión a
   ojo.
 - **Los workflows son código.** `.github/workflows/release.yml` verifica que el
-  tag coincida con `VERSION` antes de publicar; un tag que no coincide no genera
-  release. `actionlint` corre en el CI, así que un workflow inválido no llega a
-  `main`.
+  tag coincida con `VERSION` y corre el CI sobre el árbol tagueado antes de
+  publicar (`verificar` llama a `ci.yml` y el job `release` depende de ese
+  resultado): un tag que no coincide o un commit con la suite roja no generan
+  release ni asset. `actionlint` corre en el CI, así que un workflow inválido no
+  llega a `main`.
