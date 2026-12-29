@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # El release llama a este workflow para verificar el árbol del tag antes de
+  # publicar: un CI rojo no genera release ni asset (#64).
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   python-contracts:

@@ -17,6 +17,21 @@ def read(rel: str) -> str:
     return (ROOT / rel).read_text(encoding="utf-8")
 
 
+def jobs_of(workflow: str) -> dict[str, str]:
+    """Los bloques de job de primer nivel de un workflow, por id."""
+    after = workflow.split("\njobs:\n", 1)[1]
+    blocks: dict[str, list[str]] = {}
+    current = None
+    for line in after.splitlines():
+        match = re.match(r"^  ([a-z][a-z0-9-]*):$", line)
+        if match:
+            current = match.group(1)
+            blocks[current] = []
+        elif current is not None:
+            blocks[current].append(line)
+    return {job: "\n".join(lines) for job, lines in blocks.items()}
+
+
 class VersionContracts(unittest.TestCase):
 
     def test_version_file_is_semver(self) -> None:
@@ -43,6 +58,29 @@ class VersionContracts(unittest.TestCase):
                       "el job debe comparar VERSION con el tag")
         self.assertIn("gh release create", workflow)
         self.assertIn("--generate-notes", workflow)
+
+    def test_the_release_waits_for_the_ci_on_the_tagged_tree(self) -> None:
+        """#64: el release salía con el CI del commit del tag en rojo.
+
+        El job que publica tiene que depender de un job que corra el CI sobre el
+        árbol tagueado (el mismo ci.yml): un fallo ahí no crea release ni sube
+        el asset."""
+        self.assertIn("workflow_call:", read(".github/workflows/ci.yml"),
+                      "ci.yml tiene que poder llamarse desde el release")
+        jobs = jobs_of(read(".github/workflows/release.yml"))
+        self.assertIn("release", jobs, "falta el job que publica")
+        gates = [job for job, block in jobs.items()
+                 if "uses: ./.github/workflows/ci.yml" in block]
+        self.assertEqual(len(gates), 1,
+                         "release.yml tiene que verificar el árbol tagueado con ci.yml")
+        gate = gates[0]
+        needs = re.search(r"(?m)^    needs:\s*(.+?)\s*$", jobs["release"])
+        self.assertIsNotNone(needs,
+                             "release tiene que esperar a la verificación del CI")
+        waited = [part.strip().strip("\"'")
+                  for part in needs.group(1).strip("[]").split(",")]
+        self.assertIn(gate, waited,
+                      "release tiene que necesitar al job que corre el CI del tag")
 
     def test_dashboard_shows_version_and_update_state(self) -> None:
         dashboard = read("Modules/Dashboard/Dashboard.qml")

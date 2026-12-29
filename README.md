@@ -159,6 +159,10 @@ clave, el default es `true`. Un tag con sufijo (`v0.2.0-rc1`) se publica como
 prerelease y nunca se ofrece como actualización, y el link de descarga sólo se
 abre si es una URL de este repositorio.
 
+El release no sale si la suite del árbol tagueado no pasa: `release.yml` llama a
+`ci.yml` (job `verificar`) y publica recién cuando esa verificación termina en
+verde — un commit con el CI rojo no genera release ni asset.
+
 ### Dueño del árbol y `update.sh`
 
 Con un solo dueño del árbol, el ciclo completo vuelve a ser nuestro —
