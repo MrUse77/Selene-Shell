@@ -64,16 +64,23 @@ class VersionContracts(unittest.TestCase):
 
         El job que publica tiene que depender de un job que corra el CI sobre el
         árbol tagueado (el mismo ci.yml): un fallo ahí no crea release ni sube
-        el asset."""
-        self.assertIn("workflow_call:", read(".github/workflows/ci.yml"),
-                      "ci.yml tiene que poder llamarse desde el release")
+        el asset. Ninguno de los dos jobs puede saltearse la verificación con
+        `if:` ni `continue-on-error:`, y `workflow_call` tiene que ser una clave
+        real, no una línea comentada."""
+        self.assertRegex(read(".github/workflows/ci.yml"),
+                         r"(?m)^  workflow_call:$",
+                         "ci.yml tiene que poder llamarse desde el release")
         jobs = jobs_of(read(".github/workflows/release.yml"))
         self.assertIn("release", jobs, "falta el job que publica")
         gates = [job for job, block in jobs.items()
-                 if "uses: ./.github/workflows/ci.yml" in block]
+                 if re.search(r"(?m)^    uses: \./\.github/workflows/ci\.yml$", block)]
         self.assertEqual(len(gates), 1,
                          "release.yml tiene que verificar el árbol tagueado con ci.yml")
         gate = gates[0]
+        for job in (gate, "release"):
+            self.assertNotRegex(
+                jobs[job], r"(?m)^\s+(if|continue-on-error):",
+                f"el job {job} no puede saltearse ni tolerar la verificación")
         needs = re.search(r"(?m)^    needs:\s*(.+?)\s*$", jobs["release"])
         self.assertIsNotNone(needs,
                              "release tiene que esperar a la verificación del CI")
