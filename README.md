@@ -115,7 +115,7 @@ nuevas deben abrir el modo concreto.
 | `SUPER+Tab` | buscador de ventanas Hyprland activas; enfoca la elegida |
 | `SUPER+R` | runner con argumentos separados por comillas/escapes y errores visibles |
 | `SUPER+SHIFT+X` | Lock/Sleep inmediatos; Log out/Reboot/Shutdown piden confirmación |
-| `SUPER+SHIFT+T` | selector buscable de IDs que `moonarch/theme-selector --list` valida dinámicamente |
+| `SUPER+SHIFT+T` | selector buscable de IDs que `moonarch theme --list` valida dinámicamente |
 
 El prefijo `=` activa la calculadora desde el launcher unificado; `Enter` copia
 el resultado mediante `wl-copy`. Selene es el único dueño del escritorio: barra,
@@ -337,9 +337,14 @@ locale del sistema y las dos Nerd Fonts por defecto.
 `Services/Theme.qml` deriva tokens desde
 `~/.local/share/moonarch/themes/current/waybar.css` y `ghostty.conf`, con
 fallback integrado. El selector no duplica la lógica de cambio: Selene lista y
-aplica mediante `~/.local/bin/moonarch/theme-selector --list|--apply ID`, que
-mantiene validación, swap atómico, reload y rollback. Tras aplicar, Selene
-recarga los tokens inmediatamente; el poll de archivos queda como respaldo.
+aplica mediante el comando de temas resuelto (`SHELL_THEME_COMMAND` →
+`MOONARCH_THEME_COMMAND` → `themeCommand` de `shell.json` → default
+`~/.local/bin/moonarch theme`) con los flags propios al final
+(`--list|--apply ID`). El comando se parte como línea de comandos sin shell
+(comillas y escapes soportados): un path con espacios va entre comillas. El
+proveedor mantiene validación, swap atómico, reload
+y rollback. Tras aplicar, Selene recarga los tokens inmediatamente; el poll de
+archivos queda como respaldo.
 
 ## Íconos del launcher
 

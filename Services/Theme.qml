@@ -3,6 +3,7 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "LauncherLogic.js" as LauncherLogic
 
 // Tema de Selene, derivado en runtime de la raíz de temas configurada.
 //
@@ -84,9 +85,11 @@ Item {
         Quickshell.env("HOME") + "/.local/share/moonarch/themes"
     )
 
-    // Default del comando de temas (D1); la cadena completa vive en Launcher.qml.
+    // Default del comando de temas (D1): MoonArch 1.0 expone el subcomando
+    // `theme` en el binario `moonarch`; el path del HOME va escapado para que
+    // parseCommand lo tome como un solo ejecutable aunque tenga espacios.
     readonly property string defaultThemeCommand:
-        Quickshell.env("HOME") + "/.local/bin/moonarch/theme-selector"
+        LauncherLogic.escapeArg(Quickshell.env("HOME") || "") + "/.local/bin/moonarch theme"
 
     // ---- Tokens derivados (hex strings; usar Theme.alpha() para alphas) ----
     readonly property string bg: _t.bg

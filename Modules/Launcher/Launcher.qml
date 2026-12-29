@@ -46,21 +46,53 @@ PanelWindow {
         Theme.defaultThemeCommand
     )
 
-    property bool themeListReadOnly: false
-    property bool themeCommandProbeFailed: false
-    readonly property bool themeCommandAvailable:
-        root.themeSelector !== "" && !root.themeCommandProbeFailed
+    // #66: el valor configurado puede ser un path literal (contrato viejo:
+    // espacios, comillas o backslash son parte del path) o un comando con
+    // argumentos (`moonarch theme`). Si el literal entero existe como archivo,
+    // se usa tal cual como ejecutable único; si no, se parsea sin shell y los
+    // flags propios van al final del argv.
+    readonly property var themeCommandParsed: LauncherLogic.parseCommand(themeSelector)
+    readonly property var themeCommandArgs:
+        themeCommandParsed.ok ? themeCommandParsed.args : []
+    readonly property string themeCommandExecutable:
+        themeCommandArgs.length > 0 ? themeCommandArgs[0] : ""
 
-    // Sonda de existencia del comando (D4): si no existe, el modo Themes degrada
-    // a la lista en modo lectura en vez de quedar muerto.
+    property bool themeListReadOnly: false
+    property bool themeSelectorProbeFailed: false
+    property bool themeCommandProbeFailed: false
+    readonly property bool themeSelectorIsExecutable:
+        root.themeSelector !== "" && !root.themeSelectorProbeFailed
+    readonly property bool themeCommandAvailable:
+        root.themeSelectorIsExecutable
+            || (root.themeCommandExecutable !== "" && !root.themeCommandProbeFailed)
+    readonly property var themeCommandArgv:
+        root.themeSelectorIsExecutable ? [root.themeSelector] : root.themeCommandArgs
+
+    // Sondas de existencia (D4): el path literal y el ejecutable del argv. Si
+    // ninguna existe, el modo Themes degrada a la lista en modo lectura.
+    FileView {
+        id: themeSelectorProbe
+        path: root.themeSelector
+        watchChanges: false
+        printErrors: false
+        onLoaded: root.themeSelectorProbeFailed = false
+        onLoadFailed: root.themeSelectorProbeFailed = true
+        Component.onCompleted: reload()
+    }
+
     FileView {
         id: themeCommandProbe
-        path: root.themeSelector
+        path: root.themeCommandExecutable
         watchChanges: false
         printErrors: false
         onLoaded: root.themeCommandProbeFailed = false
         onLoadFailed: root.themeCommandProbeFailed = true
         Component.onCompleted: reload()
+    }
+
+    Connections {
+        target: themeSelectorProbe
+        function onPathChanged() { themeSelectorProbe.reload(); }
     }
 
     Connections {
@@ -278,7 +310,7 @@ PanelWindow {
         // qmllint disable missing-property
         process.exec(themeListReadOnly
             ? findArgv.args
-            : [root.themeSelector, "--list"]);
+            : [...root.themeCommandArgv, "--list"]);
         // qmllint enable missing-property
     }
 
@@ -345,7 +377,7 @@ PanelWindow {
         // marca exec como missing-property; es un falso positivo: el objeto
         // creado ES un Process (Quickshell.Io.Process) y expone exec().
         // qmllint disable missing-property
-        process.exec([themeSelector, "--apply", item.themeId]);
+        process.exec([...root.themeCommandArgv, "--apply", item.themeId]);
         // qmllint enable missing-property
     }
 

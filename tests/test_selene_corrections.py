@@ -293,10 +293,10 @@ class SeleneCorrectionContracts(unittest.TestCase):
         self.assertIn("LauncherLogic.parseCommand", source)
         self.assertIn("Hyprland.toplevels.values", source)
         self.assertIn('Hyprland.dispatch("focuswindow address:"', source)
-        self.assertIn('root.themeSelector, "--list"]', source)
+        self.assertIn('[...root.themeCommandArgv, "--list"]', source)
         self.assertIn("Commands.find", source)
         self.assertIn("Theme.themesRoot", source)
-        self.assertIn('[themeSelector, "--apply", item.themeId]', source)
+        self.assertIn('[...root.themeCommandArgv, "--apply", item.themeId]', source)
         self.assertIn("Theme.reloadTheme()", source)
         self.assertIn("Commands.argv(Commands.copy, [calcResult])", source)
 
@@ -542,13 +542,40 @@ class SeleneCorrectionContracts(unittest.TestCase):
         self.assertRegex(
             theme_source,
             r'readonly\s+property\s+string\s+defaultThemeCommand\s*:\s*'
-            r'Quickshell\.env\("HOME"\)\s*\+\s*"/\.local/bin/moonarch/theme-selector"',
-            "El default de moonarch debe conservarse como default, no como requisito",
+            r'LauncherLogic\.escapeArg\(Quickshell\.env\("HOME"\)\s*\|\|\s*""\)\s*'
+            r'\+\s*"/\.local/bin/moonarch theme"',
+            "El default escapa el HOME y usa el binario nuevo con su subcomando (#66)",
         )
+        self.assertIn('import "LauncherLogic.js" as LauncherLogic', theme_source,
+                      "Theme necesita el escape para el path del HOME")
         self.assertRegex(
             theme_source,
             r"readonly\s+property\s+string\s+settingsThemeCommand",
             "Theme debe exponer el valor de settings para el comando de temas",
+        )
+
+    def test_theme_command_accepts_arguments_and_probes_the_executable(self) -> None:
+        """#66: el comando de temas puede llevar argumentos (`moonarch theme`).
+
+        Los argumentos configurados se parten sin shell y viajan antes de los
+        flags propios; la sonda mira el ejecutable (primer token), no la cadena
+        entera con sus argumentos, que como path no existe."""
+        source = LAUNCHER_QML.read_text(encoding="utf-8")
+        self.assertIn("LauncherLogic.parseCommand(themeSelector)", source,
+                      "el comando configurable se parte en argv sin shell")
+        self.assertRegex(source, r"readonly\s+property\s+var\s+themeCommandArgs")
+        self.assertRegex(source, r"readonly\s+property\s+string\s+themeCommandExecutable")
+        for probe_id, probe_path in (
+            ("themeSelectorProbe", "root.themeSelector"),
+            ("themeCommandProbe", "root.themeCommandExecutable"),
+        ):
+            probe = re.search(rf"id:\s*{probe_id}\b.*?\n    \}}", source, re.DOTALL)
+            self.assertIsNotNone(probe, f"falta la sonda {probe_id}")
+            self.assertIn(f"path: {probe_path}", probe.group(0))
+        self.assertRegex(
+            source,
+            r"themeCommandAvailable\s*:\s*\n?\s*root\.themeSelectorIsExecutable",
+            "disponible es el literal o el argv parseado, no sólo la cadena entera",
         )
 
     def test_workspaces_per_monitor_resolved_not_hardcoded(self) -> None:
@@ -651,9 +678,10 @@ class SeleneCorrectionContracts(unittest.TestCase):
             "La rama verdadera del ternario debe ser el argv resuelto del listado find",
         )
         self.assertIn(
-            '[root.themeSelector, "--list"]',
+            '[...root.themeCommandArgv, "--list"]',
             ternary.group("provider_argv"),
-            "La rama falsa del ternario debe ser el --list del proveedor",
+            "La rama falsa del ternario debe ser el --list del proveedor, "
+            "después de los argumentos configurados",
         )
         # El caso sin proveedor no puede quedar cargando: el handler de
         # salida limpia themesLoading antes de ramificar por modo lectura.
