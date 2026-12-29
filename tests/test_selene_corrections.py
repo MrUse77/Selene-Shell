@@ -293,10 +293,10 @@ class SeleneCorrectionContracts(unittest.TestCase):
         self.assertIn("LauncherLogic.parseCommand", source)
         self.assertIn("Hyprland.toplevels.values", source)
         self.assertIn('Hyprland.dispatch("focuswindow address:"', source)
-        self.assertIn('[...root.themeCommandArgs, "--list"]', source)
+        self.assertIn('[...root.themeCommandArgv, "--list"]', source)
         self.assertIn("Commands.find", source)
         self.assertIn("Theme.themesRoot", source)
-        self.assertIn('[...root.themeCommandArgs, "--apply", item.themeId]', source)
+        self.assertIn('[...root.themeCommandArgv, "--apply", item.themeId]', source)
         self.assertIn("Theme.reloadTheme()", source)
         self.assertIn("Commands.argv(Commands.copy, [calcResult])", source)
 
@@ -565,14 +565,17 @@ class SeleneCorrectionContracts(unittest.TestCase):
                       "el comando configurable se parte en argv sin shell")
         self.assertRegex(source, r"readonly\s+property\s+var\s+themeCommandArgs")
         self.assertRegex(source, r"readonly\s+property\s+string\s+themeCommandExecutable")
-        probe = re.search(r"id:\s*themeCommandProbe\b.*?\n    \}", source, re.DOTALL)
-        self.assertIsNotNone(probe, "falta la sonda themeCommandProbe")
-        self.assertIn("path: root.themeCommandExecutable", probe.group(0),
-                      "la sonda tiene que apuntar al ejecutable")
+        for probe_id, probe_path in (
+            ("themeSelectorProbe", "root.themeSelector"),
+            ("themeCommandProbe", "root.themeCommandExecutable"),
+        ):
+            probe = re.search(rf"id:\s*{probe_id}\b.*?\n    \}}", source, re.DOTALL)
+            self.assertIsNotNone(probe, f"falta la sonda {probe_id}")
+            self.assertIn(f"path: {probe_path}", probe.group(0))
         self.assertRegex(
             source,
-            r"themeCommandAvailable\s*:\s*\n?\s*root\.themeCommandExecutable\s*!==\s*\"\"",
-            "disponible depende del ejecutable, no de la cadena entera",
+            r"themeCommandAvailable\s*:\s*\n?\s*root\.themeSelectorIsExecutable",
+            "disponible es el literal o el argv parseado, no sólo la cadena entera",
         )
 
     def test_workspaces_per_monitor_resolved_not_hardcoded(self) -> None:
@@ -675,7 +678,7 @@ class SeleneCorrectionContracts(unittest.TestCase):
             "La rama verdadera del ternario debe ser el argv resuelto del listado find",
         )
         self.assertIn(
-            '[...root.themeCommandArgs, "--list"]',
+            '[...root.themeCommandArgv, "--list"]',
             ternary.group("provider_argv"),
             "La rama falsa del ternario debe ser el --list del proveedor, "
             "después de los argumentos configurados",
