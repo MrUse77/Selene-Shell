@@ -274,4 +274,16 @@ TestCase {
         const list = LauncherLogic.okResult(parsed.args.concat(["--list"]));
         compare(list.args[1], "--list");
     }
+
+    // #66 (R3-001): el default escapa el path del HOME para que un home con
+    // espacios, comillas o backslash siga siendo un solo ejecutable al parsear.
+    function test_escape_arg_keeps_a_home_with_special_chars_as_one_token() {
+        const home = "/home/two words 'quoted' \"x\" \\d";
+        const command = LauncherLogic.escapeArg(home) + "/.local/bin/moonarch theme";
+        const parsed = LauncherLogic.parseCommand(command);
+        compare(parsed.ok, true);
+        compare(parsed.args.length, 2);
+        compare(parsed.args[0], home + "/.local/bin/moonarch");
+        compare(parsed.args[1], "theme");
+    }
 }

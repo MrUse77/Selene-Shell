@@ -542,9 +542,12 @@ class SeleneCorrectionContracts(unittest.TestCase):
         self.assertRegex(
             theme_source,
             r'readonly\s+property\s+string\s+defaultThemeCommand\s*:\s*'
-            r'Quickshell\.env\("HOME"\)\s*\+\s*"/\.local/bin/moonarch theme"',
-            "El default es el binario nuevo con su subcomando theme (#66)",
+            r'LauncherLogic\.escapeArg\(Quickshell\.env\("HOME"\)\s*\|\|\s*""\)\s*'
+            r'\+\s*"/\.local/bin/moonarch theme"',
+            "El default escapa el HOME y usa el binario nuevo con su subcomando (#66)",
         )
+        self.assertIn('import "LauncherLogic.js" as LauncherLogic', theme_source,
+                      "Theme necesita el escape para el path del HOME")
         self.assertRegex(
             theme_source,
             r"readonly\s+property\s+string\s+settingsThemeCommand",

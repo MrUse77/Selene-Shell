@@ -340,7 +340,9 @@ fallback integrado. El selector no duplica la lógica de cambio: Selene lista y
 aplica mediante el comando de temas resuelto (`SHELL_THEME_COMMAND` →
 `MOONARCH_THEME_COMMAND` → `themeCommand` de `shell.json` → default
 `~/.local/bin/moonarch theme`) con los flags propios al final
-(`--list|--apply ID`), y el proveedor mantiene validación, swap atómico, reload
+(`--list|--apply ID`). El comando se parte como línea de comandos sin shell
+(comillas y escapes soportados): un path con espacios va entre comillas. El
+proveedor mantiene validación, swap atómico, reload
 y rollback. Tras aplicar, Selene recarga los tokens inmediatamente; el poll de
 archivos queda como respaldo.
 

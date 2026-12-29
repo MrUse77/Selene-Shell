@@ -109,3 +109,10 @@ function parseCommand(input) {
 function okResult(args) {
     return { ok: true, args: args, error: "" };
 }
+
+// Escapa un valor para que viaje como un único argumento en un comando que se
+// parsea con parseCommand (p. ej. el path del HOME del comando de temas):
+// espacio, comillas y backslash (issue #66, hallazgo R3-001).
+function escapeArg(value) {
+    return String(value).replace(/([\\\s"'])/g, "\\$1");
+}
