@@ -46,16 +46,25 @@ PanelWindow {
         Theme.defaultThemeCommand
     )
 
+    // #66: el comando configurable puede llevar argumentos (`moonarch theme`).
+    // Se parte con el mismo parser sin shell que el resto (#9); la sonda mira el
+    // ejecutable (primer token) y los flags propios van al final del argv.
+    readonly property var themeCommandParsed: LauncherLogic.parseCommand(themeSelector)
+    readonly property var themeCommandArgs:
+        themeCommandParsed.ok ? themeCommandParsed.args : []
+    readonly property string themeCommandExecutable:
+        themeCommandArgs.length > 0 ? themeCommandArgs[0] : ""
+
     property bool themeListReadOnly: false
     property bool themeCommandProbeFailed: false
     readonly property bool themeCommandAvailable:
-        root.themeSelector !== "" && !root.themeCommandProbeFailed
+        root.themeCommandExecutable !== "" && !root.themeCommandProbeFailed
 
-    // Sonda de existencia del comando (D4): si no existe, el modo Themes degrada
-    // a la lista en modo lectura en vez de quedar muerto.
+    // Sonda de existencia del ejecutable (D4): si no existe, el modo Themes
+    // degrada a la lista en modo lectura en vez de quedar muerto.
     FileView {
         id: themeCommandProbe
-        path: root.themeSelector
+        path: root.themeCommandExecutable
         watchChanges: false
         printErrors: false
         onLoaded: root.themeCommandProbeFailed = false
@@ -278,7 +287,7 @@ PanelWindow {
         // qmllint disable missing-property
         process.exec(themeListReadOnly
             ? findArgv.args
-            : [root.themeSelector, "--list"]);
+            : [...root.themeCommandArgs, "--list"]);
         // qmllint enable missing-property
     }
 
@@ -345,7 +354,7 @@ PanelWindow {
         // marca exec como missing-property; es un falso positivo: el objeto
         // creado ES un Process (Quickshell.Io.Process) y expone exec().
         // qmllint disable missing-property
-        process.exec([themeSelector, "--apply", item.themeId]);
+        process.exec([...root.themeCommandArgs, "--apply", item.themeId]);
         // qmllint enable missing-property
     }
 

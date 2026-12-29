@@ -293,10 +293,10 @@ class SeleneCorrectionContracts(unittest.TestCase):
         self.assertIn("LauncherLogic.parseCommand", source)
         self.assertIn("Hyprland.toplevels.values", source)
         self.assertIn('Hyprland.dispatch("focuswindow address:"', source)
-        self.assertIn('root.themeSelector, "--list"]', source)
+        self.assertIn('[...root.themeCommandArgs, "--list"]', source)
         self.assertIn("Commands.find", source)
         self.assertIn("Theme.themesRoot", source)
-        self.assertIn('[themeSelector, "--apply", item.themeId]', source)
+        self.assertIn('[...root.themeCommandArgs, "--apply", item.themeId]', source)
         self.assertIn("Theme.reloadTheme()", source)
         self.assertIn("Commands.argv(Commands.copy, [calcResult])", source)
 
@@ -542,13 +542,34 @@ class SeleneCorrectionContracts(unittest.TestCase):
         self.assertRegex(
             theme_source,
             r'readonly\s+property\s+string\s+defaultThemeCommand\s*:\s*'
-            r'Quickshell\.env\("HOME"\)\s*\+\s*"/\.local/bin/moonarch/theme-selector"',
-            "El default de moonarch debe conservarse como default, no como requisito",
+            r'Quickshell\.env\("HOME"\)\s*\+\s*"/\.local/bin/moonarch theme"',
+            "El default es el binario nuevo con su subcomando theme (#66)",
         )
         self.assertRegex(
             theme_source,
             r"readonly\s+property\s+string\s+settingsThemeCommand",
             "Theme debe exponer el valor de settings para el comando de temas",
+        )
+
+    def test_theme_command_accepts_arguments_and_probes_the_executable(self) -> None:
+        """#66: el comando de temas puede llevar argumentos (`moonarch theme`).
+
+        Los argumentos configurados se parten sin shell y viajan antes de los
+        flags propios; la sonda mira el ejecutable (primer token), no la cadena
+        entera con sus argumentos, que como path no existe."""
+        source = LAUNCHER_QML.read_text(encoding="utf-8")
+        self.assertIn("LauncherLogic.parseCommand(themeSelector)", source,
+                      "el comando configurable se parte en argv sin shell")
+        self.assertRegex(source, r"readonly\s+property\s+var\s+themeCommandArgs")
+        self.assertRegex(source, r"readonly\s+property\s+string\s+themeCommandExecutable")
+        probe = re.search(r"id:\s*themeCommandProbe\b.*?\n    \}", source, re.DOTALL)
+        self.assertIsNotNone(probe, "falta la sonda themeCommandProbe")
+        self.assertIn("path: root.themeCommandExecutable", probe.group(0),
+                      "la sonda tiene que apuntar al ejecutable")
+        self.assertRegex(
+            source,
+            r"themeCommandAvailable\s*:\s*\n?\s*root\.themeCommandExecutable\s*!==\s*\"\"",
+            "disponible depende del ejecutable, no de la cadena entera",
         )
 
     def test_workspaces_per_monitor_resolved_not_hardcoded(self) -> None:
@@ -651,9 +672,10 @@ class SeleneCorrectionContracts(unittest.TestCase):
             "La rama verdadera del ternario debe ser el argv resuelto del listado find",
         )
         self.assertIn(
-            '[root.themeSelector, "--list"]',
+            '[...root.themeCommandArgs, "--list"]',
             ternary.group("provider_argv"),
-            "La rama falsa del ternario debe ser el --list del proveedor",
+            "La rama falsa del ternario debe ser el --list del proveedor, "
+            "después de los argumentos configurados",
         )
         # El caso sin proveedor no puede quedar cargando: el handler de
         # salida limpia themesLoading antes de ramificar por modo lectura.

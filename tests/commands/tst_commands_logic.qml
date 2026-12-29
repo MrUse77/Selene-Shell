@@ -247,4 +247,31 @@ TestCase {
         compare(result.args[2], 'a "quoted" value');
         compare(result.args[3], "$HOME; reboot");
     }
+
+    // #66: el comando de temas puede llevar argumentos (`moonarch theme`): se
+    // parten sin shell y los flags propios van al final, después del subcomando.
+    function test_theme_command_with_subcommand_keeps_flags_after_it() {
+        const parsed = LauncherLogic.parseCommand("moonarch theme");
+        compare(parsed.ok, true);
+        compare(parsed.args.length, 2);
+        compare(parsed.args[0], "moonarch");
+        compare(parsed.args[1], "theme");
+        const list = LauncherLogic.okResult(parsed.args.concat(["--list"]));
+        compare(list.args.length, 3);
+        compare(list.args[2], "--list");
+        const apply = LauncherLogic.okResult(parsed.args.concat(["--apply", "tokyo-night"]));
+        compare(apply.args.length, 4);
+        compare(apply.args[2], "--apply");
+        compare(apply.args[3], "tokyo-night");
+    }
+
+    // Un comando configurado de un solo token (el contrato viejo) sigue igual.
+    function test_theme_command_single_executable_still_works() {
+        const parsed = LauncherLogic.parseCommand("/opt/temas/theme-selector");
+        compare(parsed.ok, true);
+        compare(parsed.args.length, 1);
+        compare(parsed.args[0], "/opt/temas/theme-selector");
+        const list = LauncherLogic.okResult(parsed.args.concat(["--list"]));
+        compare(list.args[1], "--list");
+    }
 }

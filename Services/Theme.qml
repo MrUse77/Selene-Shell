@@ -84,9 +84,10 @@ Item {
         Quickshell.env("HOME") + "/.local/share/moonarch/themes"
     )
 
-    // Default del comando de temas (D1); la cadena completa vive en Launcher.qml.
+    // Default del comando de temas (D1): MoonArch 1.0 expone el subcomando
+    // `theme` en el binario `moonarch`; la cadena completa vive en Launcher.qml.
     readonly property string defaultThemeCommand:
-        Quickshell.env("HOME") + "/.local/bin/moonarch/theme-selector"
+        Quickshell.env("HOME") + "/.local/bin/moonarch theme"
 
     // ---- Tokens derivados (hex strings; usar Theme.alpha() para alphas) ----
     readonly property string bg: _t.bg
